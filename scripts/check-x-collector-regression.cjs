@@ -1,0 +1,186 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const START_ID = "2131354810356297736";
+const OLDER_ID = "2131255657508831270";
+const projectRoot = path.resolve(__dirname, "..");
+
+class MockElement {
+  constructor(tag, { testId = "", attrs = {}, href = "", text = "" } = {}) {
+    this.tagName = tag.toUpperCase();
+    this.testId = testId;
+    this.attrs = { ...attrs };
+    this.href = href || attrs.href || "";
+    this.innerText = text;
+    this.children = [];
+    this.parentElement = null;
+  }
+
+  append(...children) {
+    for (const child of children) {
+      child.parentElement = this;
+      this.children.push(child);
+    }
+  }
+
+  getAttribute(name) {
+    if (name === "data-testid") return this.testId || null;
+    if (name === "href") return this.href || null;
+    return this.attrs[name] ?? null;
+  }
+
+  closest(selector) {
+    let node = this;
+    while (node) {
+      if (selector === 'a[href]' && node.tagName === "A" && node.href) return node;
+      if (selector === "article" && node.tagName === "ARTICLE") return node;
+      if (selector === 'article[data-testid="tweet"]' && node.tagName === "ARTICLE" && node.testId === "tweet") return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  querySelectorAll(selector) {
+    const matches = (node) => {
+      if (selector === "time") return node.tagName === "TIME";
+      if (selector === "a[href]") return node.tagName === "A" && Boolean(node.href);
+      if (selector === 'a[href*="/status/"]') return node.tagName === "A" && node.href.includes("/status/");
+      if (selector === 'article[data-testid="tweet"]') return node.tagName === "ARTICLE" && node.testId === "tweet";
+      if (selector === "article") return node.tagName === "ARTICLE";
+      if (selector === '[data-testid="User-Name"]') return node.testId === "User-Name";
+      if (selector === '[data-testid="tweetText"]') return node.testId === "tweetText";
+      if (selector === '[data-testid="socialContext"]') return node.testId === "socialContext";
+      if (selector === "[lang]") return Boolean(node.attrs.lang);
+      return false;
+    };
+    const result = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (matches(child)) result.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return result;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+function makePost({ id, handle = "SteamGamesPC", apps = [], quotedApps = [], repost = false }) {
+  const article = new MockElement("article", { testId: "tweet" });
+  const author = new MockElement("div", { testId: "User-Name", text: `Steam Games PC @${handle}` });
+  author.append(new MockElement("a", { href: `https://x.com/${handle}`, text: `@${handle}` }));
+  const time = new MockElement("time", { attrs: { datetime: "2026-12-11T12:00:00.000Z" } });
+  const status = new MockElement("a", { href: `https://x.com/${handle}/status/${id}` });
+  status.append(time);
+  const text = new MockElement("div", { testId: "tweetText", text: `Free Steam games ${id}` });
+  const ownLinks = apps.map((appId) => new MockElement("a", {
+    href: "https://t.co/steam-link",
+    attrs: { "data-expanded-url": `https://store.steampowered.com/app/${appId}/sample-game/` },
+    text: "Steam Store"
+  }));
+  article.append(author, status, text, ...ownLinks);
+  if (repost) article.append(new MockElement("div", { testId: "socialContext", text: "Retweeted" }));
+
+  if (quotedApps.length) {
+    const quote = new MockElement("article", { testId: "tweet" });
+    const quoteAuthor = new MockElement("div", { testId: "User-Name", text: "Quoted User @AnotherAccount" });
+    quoteAuthor.append(new MockElement("a", { href: "https://x.com/AnotherAccount", text: "@AnotherAccount" }));
+    const quoteTime = new MockElement("time", { attrs: { datetime: "2026-12-11T11:00:00.000Z" } });
+    const quoteStatus = new MockElement("a", { href: "https://x.com/AnotherAccount/status/1999999999999999999" });
+    quoteStatus.append(quoteTime);
+    const quoteLinks = quotedApps.map((appId) => new MockElement("a", {
+      href: `https://store.steampowered.com/app/${appId}/quoted-game/`,
+      text: "Quoted Steam link"
+    }));
+    quote.append(quoteAuthor, quoteStatus, new MockElement("div", { testId: "tweetText", text: "Quoted post" }), ...quoteLinks);
+    article.append(quote);
+  }
+  return article;
+}
+
+function descendants(root, selector) {
+  return root.querySelectorAll(selector);
+}
+
+async function main() {
+  const sample = makePost({ id: START_ID, apps: ["3026390"], quotedApps: ["8888888"] });
+  const older = makePost({ id: OLDER_ID, apps: ["4606530"] });
+  const newer = makePost({ id: "2131400000000000000", apps: ["7777777"] });
+  const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
+  const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
+  const page = new MockElement("main");
+  page.append(newer, wrongAccount, sample, older, repost);
+  const scroller = { scrollTop: 0, scrollHeight: 100 };
+  const document = {
+    querySelectorAll: (selector) => descendants(page, selector),
+    scrollingElement: scroller,
+    documentElement: scroller
+  };
+  const stored = {};
+  const messages = [];
+  let complete;
+  const workflowDone = new Promise((resolve) => { complete = resolve; });
+  const listeners = [];
+  const browser = {
+    storage: {
+      local: {
+        async get(keys) {
+          if (Array.isArray(keys)) return Object.fromEntries(keys.map((key) => [key, stored[key]]));
+          if (typeof keys === "string") return { [keys]: stored[keys] };
+          return { ...stored };
+        },
+        async set(values) { Object.assign(stored, values); }
+      }
+    },
+    runtime: {
+      onMessage: { addListener(listener) { listeners.push(listener); } },
+      async sendMessage(message) {
+        messages.push(message);
+        if (message.type === "X_COLLECTION_DONE") complete(message);
+        return { ok: true };
+      }
+    }
+  };
+  const context = vm.createContext({
+    browser,
+    document,
+    location: { hostname: "x.com", pathname: "/SteamGamesPC", href: "https://x.com/SteamGamesPC" },
+    window: { innerHeight: 800, scrollBy() {} },
+    URL,
+    setTimeout(callback) { callback(); return 0; }
+  });
+  const collectorPath = path.join(projectRoot, "firefox-extension", "x-collector.js");
+  vm.runInContext(fs.readFileSync(collectorPath, "utf8"), context, { filename: collectorPath });
+  assert.equal(listeners.length, 1, "collector installs its message listener");
+
+  const started = listeners[0]({ type: "X_START", targetId: START_ID, tabId: 7 });
+  await started;
+  await Promise.race([
+    workflowDone,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("collector did not reach the supplied status")), 2000))
+  ]);
+
+  const posts = stored.posts || [];
+  const ids = Array.from(posts, (post) => String(post.id));
+  assert.deepEqual(ids, [START_ID, OLDER_ID], "the example and older original post are saved in descending order");
+  assert.deepEqual(Array.from(posts[0].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
+  assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
+  assert.equal(stored.collectorState.anchorReached, true, "the supplied example status is reached");
+  assert.equal(stored.collectorState.count, 2, "the saved count includes only the example and older in-scope original");
+  assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === START_ID), "completion starts the automatic Steam workflow");
+
+  console.log("X collector regression passed: supplied status, older post, expanded Steam link, and exact-account filtering.");
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

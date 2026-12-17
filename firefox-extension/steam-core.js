@@ -1,0 +1,339 @@
+(() => {
+  const STORE = "https://store.steampowered.com";
+  const CLAIM_HISTORY_KEY = "steamClaimHistory";
+  const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
+  const METADATA_ERROR_TTL_MS = 60 * 60 * 1000;
+  const CLAIM_RETRY_TTL_MS = 24 * 60 * 60 * 1000;
+  let workflowRunning = false;
+
+  function idsFromLibraryField(value) {
+    if (Array.isArray(value)) return new Set(value.map((item) => String(item)).filter((item) => /^\d+$/.test(item)));
+    if (value && typeof value === "object") return new Set(Object.keys(value).filter((item) => /^\d+$/.test(item)));
+    return new Set();
+  }
+
+  async function readSteamSession() {
+    const response = await fetch(`${STORE}/?l=english`, { credentials: "include", cache: "no-store" });
+    if (!response.ok) throw new Error(`Steam session check failed (${response.status}).`);
+    const html = await response.text();
+    const sessionId = html.match(/g_sessionID\s*=\s*["']([^"']+)["']/)?.[1] || "";
+    const accountId = html.match(/g_AccountID\s*=\s*["']?(\d+)/)?.[1] ||
+      html.match(/data-userinfo=["'][^"']*"?accountid["']?\s*:\s*["']?(\d+)/i)?.[1] || "";
+    const country = html.match(/g_strCountryCode\s*=\s*["']([A-Z]{2})["']/)?.[1] ||
+      html.match(/"country_code"\s*:\s*"([A-Z]{2})"/i)?.[1] ||
+      html.match(/["']?COUNTRY["']?\s*:\s*["']([A-Z]{2})["']/)?.[1] || "";
+    if (!sessionId || !accountId || accountId === "0") {
+      throw new Error("Steam is not signed in on this Firefox profile. Sign in at store.steampowered.com, then retry.");
+    }
+    if (!country) throw new Error("Steam did not expose your store country; no claim was attempted.");
+    return { sessionId, country };
+  }
+
+  async function readOwnedLibrary() {
+    const response = await fetch(`${STORE}/dynamicstore/userdata/`, { credentials: "include", cache: "no-store" });
+    if (!response.ok) throw new Error(`Steam library check failed (${response.status}).`);
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error("Steam did not return account library data. Confirm you are signed in.");
+    }
+    const hasOwnershipList = (value) => Array.isArray(value) || (value !== null && typeof value === "object");
+    if (!data || (!hasOwnershipList(data.rgOwnedApps) && !hasOwnershipList(data.rgOwnedPackages))) {
+      throw new Error("Steam's library response did not include ownership lists.");
+    }
+    return {
+      apps: idsFromLibraryField(data.rgOwnedApps),
+      packages: idsFromLibraryField(data.rgOwnedPackages)
+    };
+  }
+
+  function eligibleFreePackages(data) {
+    const groups = Array.isArray(data.package_groups) ? data.package_groups : [];
+    const subscriptions = groups.flatMap((group) => Array.isArray(group.subs) ? group.subs : []);
+    const unique = new Map();
+    for (const sub of subscriptions) {
+      const packageId = String(sub.packageid || "");
+      const price = Number(sub.price_in_cents_with_discount ?? sub.price_in_cents);
+      const freeLicense = sub.is_free_license === true || sub.is_free_license === 1 || sub.is_free_license === "1";
+      if (/^\d+$/.test(packageId) && Number(packageId) > 0 && freeLicense && price === 0) {
+        unique.set(packageId, { packageId, label: String(sub.option_text || sub.name || "Free license") });
+      }
+    }
+    return [...unique.values()];
+  }
+
+  function compactMetadata(data) {
+    return {
+      title: String(data.name || ""),
+      type: String(data.type || "unknown"),
+      isFree: Boolean(data.is_free),
+      comingSoon: Boolean(data.release_date?.coming_soon),
+      packageIds: Array.isArray(data.packages) ? data.packages.map(String).filter((id) => /^\d+$/.test(id)) : [],
+      eligiblePackages: eligibleFreePackages(data)
+    };
+  }
+
+  async function fetchAppDetails(appId, country) {
+    const url = new URL(`${STORE}/api/appdetails/`);
+    url.searchParams.set("appids", String(appId));
+    url.searchParams.set("cc", country);
+    url.searchParams.set("l", "english");
+    const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+    if (!response.ok) throw new Error(`Steam Store details failed for ${appId} (${response.status}).`);
+    const payload = await response.json();
+    const result = payload?.[String(appId)];
+    if (!result?.success || !result.data) throw new Error(`Steam Store has no public details for app ${appId}.`);
+    return compactMetadata(result.data);
+  }
+
+  async function getAppMetadata(appId, country, forceRefresh = false) {
+    const key = String(appId);
+    const cacheKey = `steamMetadata:${country}:${key}`;
+    const state = await browser.storage.local.get(cacheKey);
+    const cached = state[cacheKey];
+    const cacheAge = Date.now() - Number(cached?.checkedAt || 0);
+    if (!forceRefresh && cached?.country === country && cacheAge >= 0 &&
+        cacheAge < (cached.error ? METADATA_ERROR_TTL_MS : METADATA_TTL_MS)) {
+      if (cached.error) throw new Error(`${cached.error} (cached; retry after the short cache expires).`);
+      return { ...cached, cacheHit: true };
+    }
+    try {
+      const metadata = await fetchAppDetails(key, country);
+      const entry = { ...metadata, country, checkedAt: Date.now() };
+      await browser.storage.local.set({ [cacheKey]: entry });
+      return { ...entry, cacheHit: false };
+    } catch (error) {
+      await browser.storage.local.set({ [cacheKey]: { error: error.message, country, checkedAt: Date.now() } });
+      throw error;
+    }
+  }
+
+  function appIsOwned(appId, metadata, library) {
+    return library.apps.has(String(appId)) || metadata.packageIds.some((id) => library.packages.has(String(id)));
+  }
+
+  function sourceIsAccountPost(candidate) {
+    if (!/^\d+$/.test(String(candidate.sourceStatusId || "")) || !candidate.sourceUrl) return false;
+    try {
+      const url = new URL(candidate.sourceUrl);
+      return url.hostname === "x.com" &&
+        url.pathname.toLowerCase() === `/steamgamespc/status/${candidate.sourceStatusId}`.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+
+  function sourceIsAtOrOlder(candidate, targetId) {
+    try {
+      return BigInt(candidate.sourceStatusId) <= BigInt(targetId);
+    } catch {
+      return false;
+    }
+  }
+
+  async function inspectCandidate(candidate, context, forceRefresh = false) {
+    const metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh);
+    const owned = appIsOwned(candidate.appId, metadata, context.library);
+    const isGame = metadata.type === "game";
+    const singleFreePackage = metadata.eligiblePackages.length === 1;
+    let message;
+    if (owned) message = "Already in your Steam account.";
+    else if (metadata.comingSoon) message = "Not yet available on Steam.";
+    else if (!isGame) message = `Store type is ${metadata.type}; only games are auto-claimed.`;
+    else if (singleFreePackage) message = `Free license verified: ${metadata.eligiblePackages[0].label}.`;
+    else if (metadata.eligiblePackages.length > 1) message = "Multiple zero-cost licenses found; skipped to avoid choosing the wrong package.";
+    else if (metadata.isFree) message = "Free to Play, but Steam has no verified zero-cost license package for automatic claiming.";
+    else message = "No verified zero-cost free-license package is available.";
+    return {
+      ...candidate,
+      title: metadata.title || candidate.title || `Steam app ${candidate.appId}`,
+      type: metadata.type,
+      isFree: metadata.isFree,
+      packageIds: metadata.packageIds,
+      owned,
+      claimable: !owned && !metadata.comingSoon && isGame && singleFreePackage,
+      eligiblePackages: metadata.eligiblePackages,
+      metadataCacheHit: metadata.cacheHit,
+      metadataCheckedAt: new Date(metadata.checkedAt).toISOString(),
+      libraryCheckedAt: new Date().toISOString(),
+      message
+    };
+  }
+
+  async function claimFreeLicense(packageId, sessionId) {
+    const body = new URLSearchParams({ ajax: "true", sessionid: sessionId });
+    const response = await fetch(`${STORE}/freelicense/addfreelicense/${encodeURIComponent(packageId)}`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+      body
+    });
+    const text = await response.text();
+    if (response.url && !response.url.startsWith(`${STORE}/`)) throw new Error("Steam redirected the claim request; success was not recorded.");
+    if (response.status === 200 && text.trim() === "[]") return { accepted: true, message: "Steam accepted the free-license request." };
+    let code = 0;
+    try {
+      const result = JSON.parse(text);
+      code = Number(result?.purchaseresultdetail ?? result?.purchase_result_detail);
+    } catch {
+      // Keep the response body out of local logs and UI.
+    }
+    if (code === 9) return { accepted: false, message: "Steam reports this app is already owned." };
+    if (code === 24) return { accepted: false, message: "Steam says the base game is required." };
+    throw new Error(code ? `Steam rejected the free-license request (code ${code}).` : "Steam did not confirm the free-license request.");
+  }
+
+  async function runAutoWorkflow(targetId, onlyAppIds = null) {
+    if (workflowRunning) return { ok: false, message: "The Steam check is already running." };
+    const { workflowState = {} } = await browser.storage.local.get("workflowState");
+    if (workflowRunning) return { ok: false, message: "The Steam check is already running." };
+    if (workflowState.phase === "processing" && workflowState.targetId === targetId && Date.now() - workflowState.startedAt < 10 * 60 * 1000) {
+      return { ok: false, message: "The Steam check is already running." };
+    }
+    workflowRunning = true;
+    const startedAt = Date.now();
+    const setWorkflow = async (state) => browser.storage.local.set({ workflowState: { ...state, targetId, startedAt, updatedAt: Date.now() } });
+
+    try {
+      await setWorkflow({ phase: "processing", message: "Checking Steam ownership and cached Store details…", checked: 0, claimed: 0 });
+      const session = await readSteamSession();
+      const library = await readOwnedLibrary();
+      const store = await browser.storage.local.get(["posts", "candidates", CLAIM_HISTORY_KEY]);
+      const posts = Array.isArray(store.posts) ? store.posts : [];
+      const candidates = Array.isArray(store.candidates) ? store.candidates : [];
+      const byAppId = new Map(candidates.map((candidate) => [String(candidate.appId), candidate]));
+
+      for (const post of posts) {
+        if (!/^\d{8,24}$/.test(String(post.id || "")) || !/^\d{8,24}$/.test(String(targetId || ""))) continue;
+        if (BigInt(post.id) > BigInt(targetId) || post.handle !== "@SteamGamesPC") continue;
+        if (!sourceIsAccountPost({ sourceStatusId: String(post.id), sourceUrl: post.url })) continue;
+        const urls = [...(post.steamLinks || []), post.text || ""];
+        const found = new Set();
+        for (const value of urls) {
+          const pattern = /(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)/ig;
+          let match;
+          while ((match = pattern.exec(String(value)))) found.add(match[1]);
+        }
+        for (const appId of found) {
+          const old = byAppId.get(appId);
+          const keepOldSource = old && sourceIsAccountPost(old) && sourceIsAtOrOlder(old, targetId);
+          byAppId.set(appId, {
+            ...(old || {}),
+            appId,
+            title: old?.title || `Steam app ${appId}`,
+            sourceStatusId: keepOldSource ? old.sourceStatusId : String(post.id),
+            sourceUrl: keepOldSource ? old.sourceUrl : post.url,
+            sourceText: keepOldSource ? old.sourceText || post.text || "" : post.text || "",
+            owned: old?.owned ?? null,
+            claimable: false,
+            eligiblePackages: old?.eligiblePackages || [],
+            message: "Found in an @SteamGamesPC Steam link; checking ownership and Store data."
+          });
+        }
+      }
+
+      const allCandidates = [...byAppId.values()];
+      const only = Array.isArray(onlyAppIds) ? new Set(onlyAppIds.map(String)) : null;
+      const candidatesToProcess = allCandidates.filter((candidate) =>
+        /^\d{4,12}$/.test(String(candidate.appId || "")) &&
+        sourceIsAccountPost(candidate) && sourceIsAtOrOlder(candidate, targetId) && (!only || only.has(String(candidate.appId)))
+      );
+      await browser.storage.local.set({ candidates: allCandidates });
+      let checked = 0;
+      let claimed = 0;
+      const claimHistory = store[CLAIM_HISTORY_KEY] || {};
+      const acceptedIds = new Set();
+
+      for (const candidate of candidatesToProcess) {
+        let checkedCandidate;
+        try {
+          checkedCandidate = await inspectCandidate(candidate, { ...session, library });
+        } catch (error) {
+          checkedCandidate = { ...candidate, owned: null, claimable: false, eligiblePackages: [], message: error.message, libraryCheckedAt: new Date().toISOString() };
+        }
+        byAppId.set(String(candidate.appId), checkedCandidate);
+        checked += 1;
+
+        if (checkedCandidate.claimable && !checkedCandidate.owned && checkedCandidate.eligiblePackages.length === 1) {
+          const pkg = checkedCandidate.eligiblePackages[0];
+          const attemptKey = `${candidate.appId}:${pkg.packageId}`;
+          const oldAttempt = claimHistory[attemptKey];
+          if (oldAttempt && Date.now() - Number(oldAttempt.at || 0) < CLAIM_RETRY_TTL_MS) {
+            if (oldAttempt.accepted) acceptedIds.add(String(candidate.appId));
+            checkedCandidate.claimable = false;
+            checkedCandidate.message = oldAttempt.state === "pending"
+              ? "A recent claim request has no recorded result; skipping a repeat request for 24 hours."
+              : oldAttempt.accepted
+                ? "A free-license request was already accepted recently; waiting for library verification."
+                : "A recent claim attempt failed; skipping a repeat request for 24 hours.";
+          } else {
+            const attemptAt = Date.now();
+            claimHistory[attemptKey] = { at: attemptAt, state: "pending", accepted: null, message: "Claim request pending." };
+            await browser.storage.local.set({ [CLAIM_HISTORY_KEY]: claimHistory });
+            try {
+              const result = await claimFreeLicense(pkg.packageId, session.sessionId);
+              claimHistory[attemptKey] = { at: attemptAt, state: "complete", accepted: result.accepted, message: result.message };
+              checkedCandidate.message = result.message;
+              checkedCandidate.claimable = false;
+              if (result.accepted) {
+                claimed += 1;
+                acceptedIds.add(String(candidate.appId));
+              }
+            } catch (error) {
+              claimHistory[attemptKey] = { at: attemptAt, state: "failed", accepted: false, message: error.message };
+              checkedCandidate.message = error.message;
+              checkedCandidate.claimable = false;
+            }
+          }
+        }
+        byAppId.set(String(candidate.appId), checkedCandidate);
+        await browser.storage.local.set({
+          candidates: [...byAppId.values()],
+          [CLAIM_HISTORY_KEY]: claimHistory
+        });
+        await setWorkflow({ phase: "processing", message: `Checked ${checked} of ${candidatesToProcess.length} candidates; ${claimed} free-license request(s) accepted.`, checked, total: candidatesToProcess.length, claimed });
+      }
+
+      const verifiedLibrary = acceptedIds.size ? await readOwnedLibrary() : library;
+      let owned = 0;
+      let verified = 0;
+      const processedIds = new Set(candidatesToProcess.map((candidate) => String(candidate.appId)));
+      const finalCandidates = [...byAppId.values()].map((candidate) => {
+        if (!processedIds.has(String(candidate.appId))) return candidate;
+        const metadata = { packageIds: candidate.packageIds || [] };
+        const isOwned = appIsOwned(candidate.appId, metadata, verifiedLibrary);
+        if (isOwned) owned += 1;
+        if (isOwned && acceptedIds.has(String(candidate.appId))) {
+          verified += 1;
+          return { ...candidate, owned: true, claimable: false, message: "In your Steam library; ownership verified." };
+        }
+        if (acceptedIds.has(String(candidate.appId))) {
+          return { ...candidate, owned: isOwned, claimable: false, message: "Steam accepted the free-license request; ownership is not visible yet. No repeat request for 24 hours." };
+        }
+        if (isOwned) return { ...candidate, owned: true, claimable: false, message: "Already in your Steam account." };
+        return { ...candidate, owned: isOwned, claimable: !isOwned && Boolean(candidate.claimable) };
+      });
+      await browser.storage.local.set({ candidates: finalCandidates });
+      const summary = `${checked} checked, ${owned} owned, ${verified} addition(s) verified${claimed > verified ? `, ${claimed - verified} accepted but not yet visible` : ""}.`;
+      await setWorkflow({ phase: "done", message: summary, checked, total: candidatesToProcess.length, claimed, owned, verified });
+      return { ok: true, checked, claimed, owned, verified };
+    } catch (error) {
+      await setWorkflow({ phase: "error", message: error.message, checked: 0, claimed: 0 });
+      return { ok: false, message: error.message };
+    } finally {
+      workflowRunning = false;
+    }
+  }
+
+  globalThis.SteamGamesSteam = {
+    readSteamSession,
+    readOwnedLibrary,
+    getAppMetadata,
+    inspectCandidate,
+    appIsOwned,
+    claimFreeLicense,
+    runAutoWorkflow
+  };
+})();

@@ -1,0 +1,570 @@
+"use strict";
+
+const X_ORIGIN = "https://x.com/*";
+const STEAM_ORIGIN = "https://store.steampowered.com/*";
+const STORE = "https://store.steampowered.com";
+const TARGET_STATUS_ID = "2131255657508831270";
+const DEFAULT_START_ID = "2131354810356297736";
+const TARGET_POST_URL = `https://x.com/SteamGamesPC/status/${TARGET_STATUS_ID}`;
+const SEED_CANDIDATES = [
+  { appId: "3026390", title: "Bomb And Conquer", sourceStatusId: TARGET_STATUS_ID, sourceUrl: TARGET_POST_URL },
+  { appId: "4606530", title: "Pushlings", sourceStatusId: TARGET_STATUS_ID, sourceUrl: TARGET_POST_URL },
+  { appId: "5579870", title: "Satu GANG!", sourceStatusId: TARGET_STATUS_ID, sourceUrl: TARGET_POST_URL },
+  { appId: "4250170", title: "FAT HOBO: Hobocop Saves Christmas", sourceStatusId: TARGET_STATUS_ID, sourceUrl: TARGET_POST_URL }
+];
+
+const $ = (id) => document.getElementById(id);
+const targetInput = $("target-id");
+const xStatus = $("x-status");
+const steamStatus = $("steam-status");
+let searchMatches = [];
+let selectedSource = null;
+let postsVisibleLimit = 20;
+
+function setText(element, value) {
+  element.textContent = String(value || "");
+}
+
+async function readStore(keys) {
+  return browser.storage.local.get(keys);
+}
+
+async function writeStore(values) {
+  await browser.storage.local.set(values);
+}
+
+async function ensureSeeds() {
+  const state = await readStore(["seeded", "candidates"]);
+  if (state.seeded) return state.candidates || [];
+  const candidates = SEED_CANDIDATES.map((item) => ({
+    ...item,
+    owned: null,
+    claimable: false,
+    eligiblePackages: [],
+    message: "Needs a Steam ownership and free-license check."
+  }));
+  await writeStore({ seeded: true, candidates });
+  return candidates;
+}
+
+function appendIdFromString(value, ids) {
+  const input = String(value || "");
+  const numeric = input.match(/^\s*(\d{4,12})\s*$/);
+  if (numeric) ids.add(numeric[1]);
+  const urls = input.match(/https?:\/\/[^\s<>"']+/gi) || [];
+  for (const url of urls) {
+    const match = url.match(/store\.steampowered\.com\/app\/(\d+)/i);
+    if (match) ids.add(match[1]);
+  }
+}
+
+function idsInPost(post) {
+  const ids = new Set();
+  for (const link of post.steamLinks || []) appendIdFromString(link, ids);
+  appendIdFromString(post.text, ids);
+  return [...ids];
+}
+
+function isSteamGamesPcSource(source) {
+  if (!source?.id || !source?.url) return false;
+  try {
+    const url = new URL(source.url);
+    const match = url.hostname === "x.com" && url.pathname.match(/^\/SteamGamesPC\/status\/(\d+)$/i);
+    return Boolean(match && match[1] === String(source.id));
+  } catch {
+    return false;
+  }
+}
+
+function setSelectedSource(source) {
+  if (!isSteamGamesPcSource(source)) {
+    selectedSource = null;
+    setText($("source-selection"), "Select a collected @SteamGamesPC post before adding another game.");
+  } else {
+    selectedSource = { id: String(source.id), url: source.url, text: String(source.text || "") };
+    setText($("source-selection"), `Source selected: @SteamGamesPC post ${source.id}`);
+  }
+  void renderSearchResults();
+}
+
+function makeNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
+
+function makeSafeLink(url, label) {
+  const anchor = makeNode("a", "", label);
+  anchor.href = url;
+  anchor.target = "_blank";
+  anchor.rel = "noopener noreferrer";
+  return anchor;
+}
+
+async function permissionState(origin) {
+  return browser.permissions.contains({ origins: [origin] });
+}
+
+async function requestHost(origin, description) {
+  const request = browser.permissions.request({ origins: [origin] });
+  const granted = await request;
+  if (!granted) throw new Error(`${description} permission was not granted.`);
+  return true;
+}
+
+async function requestWorkflowHosts() {
+  const request = browser.permissions.request({ origins: [X_ORIGIN, STEAM_ORIGIN] });
+  if (!await request) throw new Error("Both X and Steam Store access are needed for the automatic workflow.");
+}
+
+async function readSteamSession() {
+  return SteamGamesSteam.readSteamSession();
+}
+
+async function readOwnedLibrary() {
+  return SteamGamesSteam.readOwnedLibrary();
+}
+
+async function inspectApp(appId, context) {
+  return SteamGamesSteam.inspectCandidate({ appId: String(appId), title: `Steam app ${appId}` }, context);
+}
+
+async function steamContext() {
+  const session = await readSteamSession();
+  const library = await readOwnedLibrary();
+  return { ...session, library };
+}
+
+async function saveCandidate(candidate) {
+  const { candidates = [] } = await readStore("candidates");
+  const index = candidates.findIndex((item) => String(item.appId) === String(candidate.appId));
+  if (index >= 0) candidates[index] = { ...candidates[index], ...candidate };
+  else candidates.unshift(candidate);
+  await writeStore({ candidates });
+}
+
+function candidateSource(candidate) {
+  if (!candidate.sourceUrl) return "Added manually";
+  return `From X post ${candidate.sourceStatusId || ""}`.trim();
+}
+
+async function renderAccess() {
+  const xAllowed = await permissionState(X_ORIGIN);
+  const steamAllowed = await permissionState(STEAM_ORIGIN);
+  $("x-access").textContent = xAllowed ? "X access on" : "X access off";
+  $("x-access").classList.toggle("on", xAllowed);
+  $("steam-access").textContent = steamAllowed ? "Steam access on" : "Steam access off";
+  $("steam-access").classList.toggle("on", steamAllowed);
+}
+
+async function renderPosts() {
+  const { posts = [] } = await readStore("posts");
+  const list = $("posts");
+  list.replaceChildren();
+  if (!posts.length) {
+    $("more-posts").hidden = true;
+    return;
+  }
+  const likely = posts.filter((post) => /\b(game|games|free|steam|claim|giveaway|play)\b/i.test(post.text || "") || idsInPost(post).length > 0);
+  const summary = makeNode("p", "hint", `${posts.length} original @SteamGamesPC posts saved; ${likely.length} mention games, Steam, or free offers. Showing ${Math.min(likely.length, postsVisibleLimit)}.`);
+  list.append(summary);
+  for (const post of likely.slice(0, postsVisibleLimit)) {
+    const card = makeNode("article", "post-card");
+    const meta = makeNode("div", "post-meta");
+    const date = post.createdAt ? new Date(post.createdAt).toLocaleString() : `Post ${post.id}`;
+    meta.append(makeNode("span", "", date), makeSafeLink(post.url, "Open post"));
+    card.append(meta, makeNode("p", "post-text", post.text || "(No text extracted)"));
+    const appIds = idsInPost(post);
+    {
+      const actions = makeNode("div", "post-actions");
+      const useSource = makeNode("button", "mini-button", "Use as source");
+      useSource.type = "button";
+      useSource.addEventListener("click", () => setSelectedSource(post));
+      actions.append(useSource);
+      if (appIds.length) {
+        const add = makeNode("button", "mini-button", `Add linked app ID${appIds.length === 1 ? "" : "s"}: ${appIds.join(", ")}`);
+        add.type = "button";
+        add.addEventListener("click", async () => {
+          for (const appId of appIds) {
+            await saveCandidate({
+              appId,
+              title: `Steam app ${appId}`,
+              sourceStatusId: String(post.id),
+              sourceUrl: post.url,
+              sourceText: post.text,
+              owned: null,
+              claimable: false,
+              eligiblePackages: [],
+              message: "Needs a Steam ownership and free-license check."
+            });
+          }
+          await renderCandidates();
+          setText(steamStatus, `Added ${appIds.length} app ID${appIds.length === 1 ? "" : "s"} from the X post.`);
+        });
+        actions.append(add);
+      }
+      card.append(actions);
+    }
+    list.append(card);
+  }
+  $("more-posts").hidden = likely.length <= postsVisibleLimit;
+  $("more-posts").textContent = `Show ${Math.min(20, likely.length - postsVisibleLimit)} more posts`;
+}
+
+async function renderCandidates() {
+  const { candidates = [] } = await readStore("candidates");
+  const list = $("candidates");
+  list.replaceChildren();
+  let selectable = 0;
+  for (const candidate of candidates) {
+    const card = makeNode("article", "candidate-card");
+    const title = makeNode("p", "candidate-title", candidate.title || `Steam app ${candidate.appId}`);
+    const cacheNote = candidate.metadataCacheHit ? " · Store details from cache" : "";
+    const details = makeNode("p", "candidate-detail", `App ${candidate.appId} · ${candidate.message || "Not checked"}${cacheNote}`);
+    const meta = makeNode("div", "candidate-meta");
+    meta.append(makeNode("span", "", candidateSource(candidate)));
+    if (candidate.sourceUrl) meta.append(makeSafeLink(candidate.sourceUrl, "Source"));
+    const actions = makeNode("div", "candidate-actions");
+    if (candidate.claimable && !candidate.owned) {
+      selectable += 1;
+      const row = makeNode("label", "select-row");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "claim-checkbox";
+      checkbox.value = String(candidate.appId);
+      checkbox.addEventListener("change", updateClaimButton);
+      row.append(checkbox, makeNode("span", "", "Select free claim"));
+      actions.append(row);
+    } else {
+      actions.append(makeNode("span", "select-row", candidate.owned ? "Owned" : "Not claimable"));
+    }
+    const open = makeNode("button", "mini-button", "Open Steam page");
+    open.type = "button";
+    open.addEventListener("click", () => browser.tabs.create({ url: `${STORE}/app/${candidate.appId}/` }));
+    const remove = makeNode("button", "mini-button", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const state = await readStore("candidates");
+      await writeStore({ candidates: (state.candidates || []).filter((item) => String(item.appId) !== String(candidate.appId)) });
+      await renderCandidates();
+    });
+    actions.append(open, remove);
+    card.append(title, details, meta, actions);
+    list.append(card);
+  }
+  $("claim-games").dataset.selectable = String(selectable);
+  updateClaimButton();
+}
+
+function updateClaimButton() {
+  const selected = document.querySelectorAll(".claim-checkbox:checked").length;
+  $("claim-games").disabled = selected === 0;
+  $("claim-games").textContent = selected ? `Add selected (${selected})` : "Add selected";
+}
+
+async function renderCollectorState() {
+  const { collectorState = {} } = await readStore("collectorState");
+  if (!collectorState.phase) {
+    setText(xStatus, "Open the @SteamGamesPC profile in the active tab first.");
+    $("stop-x").disabled = true;
+    return;
+  }
+  const detail = collectorState.scrolls
+    ? ` · ${collectorState.scrolls} scrolls · ${collectorState.visibleAccountPosts || 0} account posts seen · ${collectorState.visibleSteamLinks || 0} Steam links · ${collectorState.count || 0} saved`
+    : "";
+  setText(xStatus, `${collectorState.message || collectorState.phase}${detail}`);
+  $("stop-x").disabled = collectorState.phase !== "running";
+  if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !collectorState.anchorReached))) {
+    const { workflowState = {} } = await readStore("workflowState");
+    if (workflowState.phase === "collecting" && workflowState.targetId === collectorState.targetId) {
+      const stopped = collectorState.phase === "stopped";
+      await writeStore({
+        workflowState: {
+          ...workflowState,
+          phase: stopped ? "stopped" : "error",
+          message: stopped ? "Steam check skipped because collection stopped before the start point." : `Steam check skipped: ${collectorState.message}`,
+          updatedAt: Date.now()
+        }
+      });
+    }
+  }
+}
+
+async function renderWorkflowState() {
+  const { workflowState = {} } = await readStore("workflowState");
+  if (workflowState.message) setText(steamStatus, workflowState.message);
+}
+
+async function render() {
+  await renderAccess();
+  await renderPosts();
+  await renderCandidates();
+  await renderCollectorState();
+  await renderWorkflowState();
+}
+
+async function openXProfile() {
+  try {
+    await requestHost(X_ORIGIN, "X");
+    await browser.tabs.create({ url: "https://x.com/SteamGamesPC", active: true });
+    setText(xStatus, "Opened @SteamGamesPC. Sign in if needed, then click Start scan and auto-add.");
+    await renderAccess();
+  } catch (error) {
+    setText(xStatus, error.message);
+  }
+}
+
+async function startXCollection() {
+  try {
+    await requestWorkflowHosts();
+    const targetId = targetInput.value.trim();
+    if (!/^\d{8,24}$/.test(targetId)) throw new Error("Enter a numeric X post ID.");
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !tab.url) throw new Error("Firefox could not identify the active tab.");
+    const url = new URL(tab.url);
+    if (url.hostname !== "x.com" || url.pathname.toLowerCase().replace(/\/+$/, "") !== "/steamgamespc") {
+      throw new Error("Switch the active tab to the @SteamGamesPC profile timeline, then start again.");
+    }
+    await writeStore({
+      collectorState: { phase: "starting", message: "Starting the feed collector…", targetId, tabId: tab.id, scrolls: 0, count: 0, targetFound: false, anchorReached: false },
+      workflowState: { phase: "collecting", message: "Collecting original posts; Steam check and safe claims will run after the start ID is reached.", targetId, startedAt: Date.now() }
+    });
+    await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["x-collector.js"] });
+    await browser.tabs.sendMessage(tab.id, { type: "X_START", targetId, tabId: tab.id });
+    await renderCollectorState();
+  } catch (error) {
+    setText(xStatus, error.message);
+  }
+}
+
+async function stopXCollection() {
+  const { collectorState = {} } = await readStore("collectorState");
+  if (!collectorState.tabId) return;
+  try {
+    await browser.tabs.sendMessage(collectorState.tabId, { type: "X_STOP" });
+    setText(xStatus, "Stopping the feed collector…");
+  } catch {
+    await writeStore({ collectorState: { ...collectorState, phase: "stopped", message: "Collector tab is no longer available." } });
+    await renderCollectorState();
+  }
+}
+
+async function exportPosts() {
+  const { posts = [], candidates = [], collectorState = {} } = await readStore(["posts", "candidates", "collectorState"]);
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    account: "@SteamGamesPC",
+    targetStatusId: collectorState.targetId || DEFAULT_START_ID,
+    posts,
+    candidates: candidates.map(({ appId, title, sourceStatusId, sourceUrl, message, owned, claimable }) => ({
+      appId, title, sourceStatusId, sourceUrl, message, owned, claimable
+    }))
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = "steamgamespctweets-export.json";
+  anchor.click();
+  URL.revokeObjectURL(objectUrl);
+}
+
+async function clearPosts() {
+  if (!window.confirm("Clear locally saved X posts? Candidate games will remain.")) return;
+  postsVisibleLimit = 20;
+  setSelectedSource(null);
+  await writeStore({ posts: [] });
+  await renderPosts();
+  setText(xStatus, "Collected posts cleared from Firefox storage.");
+}
+
+async function clearAll() {
+  if (!window.confirm("Clear collected posts, candidates, and scan results from Firefox storage?")) return;
+  setSelectedSource(null);
+  postsVisibleLimit = 20;
+  await browser.storage.local.clear();
+  await ensureSeeds();
+  await render();
+  setText(steamStatus, "Local extension data cleared. The four games from the supplied post were restored as candidates.");
+}
+
+function appIdFromInput(value) {
+  const raw = String(value || "").trim();
+  if (/^\d{4,12}$/.test(raw)) return raw;
+  const match = raw.match(/store\.steampowered\.com\/app\/(\d+)/i);
+  return match?.[1] || "";
+}
+
+async function addCandidate(appId, title, source) {
+  if (!isSteamGamesPcSource(source)) throw new Error("Select a collected @SteamGamesPC post as the source before adding a candidate.");
+  const { candidates = [] } = await readStore("candidates");
+  const existing = candidates.find((item) => String(item.appId) === String(appId));
+  await saveCandidate({
+    ...(existing || {}),
+    appId: String(appId),
+    title: title || existing?.title || `Steam app ${appId}`,
+    sourceStatusId: source?.id || existing?.sourceStatusId || "",
+    sourceUrl: source?.url || existing?.sourceUrl || "",
+    sourceText: source?.text || existing?.sourceText || "",
+    owned: null,
+    claimable: false,
+    eligiblePackages: [],
+    message: "Needs a Steam ownership and free-license check."
+  });
+}
+
+async function renderSearchResults() {
+  const root = $("search-results");
+  root.replaceChildren();
+  if (!searchMatches.length) {
+    root.hidden = true;
+    return;
+  }
+  root.hidden = false;
+  for (const item of searchMatches.slice(0, 8)) {
+    const card = makeNode("div", "search-card");
+    const description = makeNode("p", "", `${item.name} · app ${item.id}`);
+    const add = makeNode("button", "mini-button", "Add candidate");
+    add.type = "button";
+    add.disabled = !isSteamGamesPcSource(selectedSource);
+    add.addEventListener("click", async () => {
+      try {
+        await addCandidate(String(item.id), item.name, selectedSource);
+        await renderCandidates();
+        setText(steamStatus, `Added ${item.name} from the selected X post. Check ownership before claiming.`);
+      } catch (error) {
+        setText(steamStatus, error.message);
+      }
+    });
+    card.append(description, add);
+    root.append(card);
+  }
+}
+
+async function searchGame() {
+  const query = $("game-query").value.trim();
+  if (!query) {
+    setText(steamStatus, "Enter an app ID, Steam URL, or game title.");
+    return;
+  }
+  if (!isSteamGamesPcSource(selectedSource)) {
+    setText(steamStatus, "Select a collected @SteamGamesPC post before adding a game.");
+    return;
+  }
+  const directAppId = appIdFromInput(query);
+  if (directAppId) {
+    try {
+      await addCandidate(directAppId, "", selectedSource);
+    } catch (error) {
+      setText(steamStatus, error.message);
+      return;
+    }
+    $("game-query").value = "";
+    searchMatches = [];
+    await renderSearchResults();
+    await renderCandidates();
+    setText(steamStatus, `Added app ${directAppId}. Check ownership before claiming.`);
+    return;
+  }
+
+  try {
+    await requestHost(STEAM_ORIGIN, "Steam Store");
+    const { country } = await readSteamSession();
+    const url = new URL(`${STORE}/api/storesearch/`);
+    url.searchParams.set("term", query);
+    url.searchParams.set("l", "english");
+    url.searchParams.set("cc", country);
+    const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+    if (!response.ok) throw new Error(`Steam search failed (${response.status}).`);
+    const payload = await response.json();
+    const items = Array.isArray(payload.items) ? payload.items : Array.isArray(payload.results) ? payload.results : [];
+    searchMatches = items
+      .filter((item) => item && item.id && item.name && (!item.type || item.type === "game"))
+      .map((item) => ({ id: String(item.id), name: String(item.name) }))
+      .slice(0, 8);
+    await renderSearchResults();
+    setText(steamStatus, searchMatches.length ? `Review Steam's matches for “${query}”.` : `No Steam game matches for “${query}”.`);
+    await renderAccess();
+  } catch (error) {
+    setText(steamStatus, error.message);
+  }
+}
+
+async function checkLibrary() {
+  try {
+    await requestHost(STEAM_ORIGIN, "Steam Store");
+    const { candidates = [] } = await readStore("candidates");
+    if (!candidates.length) throw new Error("Add at least one Steam app first.");
+    setText(steamStatus, "Checking your signed-in account and candidate games…");
+    const context = await steamContext();
+    let checked = 0;
+    for (const candidate of candidates) {
+      try {
+        const details = await inspectApp(String(candidate.appId), context);
+        await saveCandidate({ ...candidate, ...details, sourceStatusId: candidate.sourceStatusId || "", sourceUrl: candidate.sourceUrl || "", sourceText: candidate.sourceText || "" });
+      } catch (error) {
+        await saveCandidate({ ...candidate, owned: null, claimable: false, eligiblePackages: [], message: error.message });
+      }
+      checked += 1;
+      setText(steamStatus, `Checked ${checked} of ${candidates.length} candidates.`);
+      await renderCandidates();
+    }
+    const latest = (await readStore("candidates")).candidates || [];
+    const owned = latest.filter((item) => item.owned).length;
+    const claimable = latest.filter((item) => item.claimable && !item.owned).length;
+    setText(steamStatus, `Checked ${latest.length} candidates: ${owned} already owned, ${claimable} verified free license${claimable === 1 ? "" : "s"} ready.`);
+    await renderAccess();
+  } catch (error) {
+    setText(steamStatus, error.message);
+  }
+}
+
+async function claimSelected() {
+  const selected = [...document.querySelectorAll(".claim-checkbox:checked")].map((input) => input.value);
+  if (!selected.length) return;
+  try {
+    await requestHost(STEAM_ORIGIN, "Steam Store");
+    const targetId = targetInput.value.trim();
+    const result = await browser.runtime.sendMessage({ type: "STEAM_PROCESS_SELECTED", targetId, appIds: selected });
+    await renderCandidates();
+    setText(steamStatus, result.message || (result.ok ? "Selected games were processed." : "Steam processing failed."));
+  } catch (error) {
+    setText(steamStatus, error.message);
+  }
+}
+
+function exportPostsHandler() {
+  void exportPosts();
+}
+
+$("open-x").addEventListener("click", () => void openXProfile());
+$("start-x").addEventListener("click", () => void startXCollection());
+$("stop-x").addEventListener("click", () => void stopXCollection());
+$("export-posts").addEventListener("click", exportPostsHandler);
+$("clear-posts").addEventListener("click", () => void clearPosts());
+$("more-posts").addEventListener("click", () => {
+  postsVisibleLimit += 20;
+  void renderPosts();
+});
+$("clear-all").addEventListener("click", () => void clearAll());
+$("search-game").addEventListener("click", () => void searchGame());
+$("game-query").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") void searchGame();
+});
+$("check-library").addEventListener("click", () => void checkLibrary());
+$("claim-games").addEventListener("click", () => void claimSelected());
+
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes.posts) void renderPosts();
+  if (changes.candidates) void renderCandidates();
+  if (changes.collectorState) void renderCollectorState();
+  if (changes.workflowState) void renderWorkflowState();
+});
+
+void (async () => {
+  targetInput.value = DEFAULT_START_ID;
+  await ensureSeeds();
+  await render();
+})();

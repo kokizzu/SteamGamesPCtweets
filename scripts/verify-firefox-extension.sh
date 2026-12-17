@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+extension_dir="firefox-extension"
+test -f "$extension_dir/manifest.json"
+test -f "$extension_dir/popup.html"
+test -f "$extension_dir/popup.js"
+test -f "$extension_dir/popup.css"
+test -f "$extension_dir/x-collector.js"
+test -f "$extension_dir/steam-core.js"
+test -f "$extension_dir/background.js"
+test -f "scripts/check-x-collector-regression.cjs"
+
+jq -e '
+  .manifest_version == 3
+  and (.permissions | index("storage") != null)
+  and (.permissions | index("scripting") != null)
+  and (.optional_host_permissions | index("https://x.com/*") != null)
+  and (.optional_host_permissions | index("https://store.steampowered.com/*") != null)
+  and (.background.scripts | index("steam-core.js") != null)
+  and (.background.scripts | index("background.js") != null)
+  and .action.default_popup == "popup.html"
+' "$extension_dir/manifest.json" >/dev/null
+
+node --check "$extension_dir/popup.js"
+node --check "$extension_dir/x-collector.js"
+node --check "$extension_dir/steam-core.js"
+node --check "$extension_dir/background.js"
+bash -n scripts/verify-firefox-extension.sh
+node scripts/check-x-collector-regression.cjs
+
+printf '%s\n' 'Firefox extension manifest and JavaScript syntax are valid.'

@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "SteamGamesPCtweets library helper",
+  "version": "0.1.0",
+  "description": "Collects original posts from @SteamGamesPC and checks Steam free licenses in your browser.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "https://x.com/*",
+    "https://store.steampowered.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "steam-core.js",
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "SteamGamesPCtweets",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "steamgamespctweets-local@codex",
+      "strict_min_version": "128.0"
+    }
+  }
+}
