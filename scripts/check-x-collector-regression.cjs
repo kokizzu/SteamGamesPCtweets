@@ -117,9 +117,10 @@ async function main() {
   const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
   const page = new MockElement("main");
-  page.append(newer, wrongAccount, sample, older, repost);
+  page.append(newer, wrongAccount, sample, repost);
   const scroller = { scrollTop: 900, scrollHeight: 100 };
   let scrollToTopCalls = 0;
+  let scrollByCalls = 0;
   const document = {
     querySelectorAll: (selector) => descendants(page, selector),
     scrollingElement: scroller,
@@ -156,7 +157,11 @@ async function main() {
     location: { hostname: "x.com", pathname: "/SteamGamesPC", href: "https://x.com/SteamGamesPC" },
     window: {
       innerHeight: 800,
-      scrollBy() {},
+      scrollBy(_x, y) {
+        scrollByCalls += 1;
+        scroller.scrollTop += y;
+        if (scrollByCalls === 1) page.append(older);
+      },
       scrollTo(_x, y) { scrollToTopCalls += 1; scroller.scrollTop = y; }
     },
     URL,
@@ -183,6 +188,7 @@ async function main() {
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
   assert.equal(stored.collectorState.scope, "all-history", "the collector scans without a user-supplied starting ID");
   assert.equal(scrollToTopCalls, 1, "the collector starts at the newest end of the profile timeline");
+  assert(scrollByCalls > 0, "the collector scrolls down to load older posts");
   assert.equal(stored.collectorState.count, 3, "the saved count includes all three original account posts");
   assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
 
