@@ -88,6 +88,10 @@ button:focus-visible { outline: 2px solid #b0dfcf; outline-offset: 2px; }
 a { color: #a8d2c3; }
 .candidate-title { margin: 0 0 3px; font-size: 12px; font-weight: 700; }
 .candidate-detail { margin: 0 0 6px; color: #bac6cd; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
+.candidate-history { margin-top: 6px; color: #a8d2c3; font-size: 10px; }
+.candidate-history summary { cursor: pointer; }
+.candidate-history-list { display: grid; gap: 3px; margin-top: 5px; }
+.candidate-history-list p { margin: 0; color: #bac6cd; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
 .candidate-actions { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
 .select-row { display: flex; align-items: center; gap: 5px; color: #e7d8bd; font-size: 10px; }
 .select-row input { width: auto; min-height: auto; margin: 0; accent-color: #d89039; }
@@ -108,6 +112,8 @@ footer p { margin-bottom: 4px; font-size: 10px; }
   .secondary { border-color: #aab8bf; background: #e8eef0; color: #18232b; }
   .post-card, .candidate-card, .search-card { border-color: #d0d9dd; background: #f8fafb; }
   .post-text, .candidate-title { color: #18232b; }
+  .candidate-history { color: #176449; }
+  .candidate-history-list p { color: #4d5d65; }
   .post-meta, .candidate-meta, .candidate-detail, .status, .hint, .intro, footer p { color: #4d5d65; }
   .source-selection { background: #e7f2ed; color: #254f3e; }
   .mini-button { border-color: #b4c1c7; background: #e9eff1; color: #1b2b33; }

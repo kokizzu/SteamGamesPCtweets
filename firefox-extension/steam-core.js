@@ -1,9 +1,11 @@
 (() => {
   const STORE = "https://store.steampowered.com";
+  const CHECK_HISTORY_KEY = "steamCheckHistory";
   const CLAIM_HISTORY_KEY = "steamClaimHistory";
   const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
   const METADATA_ERROR_TTL_MS = 60 * 60 * 1000;
   const CLAIM_RETRY_TTL_MS = 24 * 60 * 60 * 1000;
+  const HISTORY_LIMIT = 50;
   let workflowRunning = false;
 
   function idsFromLibraryField(value) {
@@ -124,7 +126,8 @@
     }
   }
 
-  function sourceIsAtOrOlder(candidate, targetId) {
+  function sourceIsInScope(candidate, targetId) {
+    if (!targetId) return true;
     try {
       return BigInt(candidate.sourceStatusId) <= BigInt(targetId);
     } catch {
@@ -132,8 +135,42 @@
     }
   }
 
+  async function appendCheckHistory(candidate, result) {
+    const appId = String(candidate.appId);
+    const state = await browser.storage.local.get(CHECK_HISTORY_KEY);
+    const history = state[CHECK_HISTORY_KEY] || {};
+    const entries = Array.isArray(history[appId]) ? history[appId] : [];
+    entries.push({
+      checkedAt: result.libraryCheckedAt || new Date().toISOString(),
+      owned: typeof result.owned === "boolean" ? result.owned : null,
+      claimable: Boolean(result.claimable),
+      title: String(result.title || candidate.title || `Steam app ${appId}`),
+      message: String(result.message || ""),
+      metadataCheckedAt: String(result.metadataCheckedAt || ""),
+      metadataCacheHit: result.metadataCacheHit === true,
+      sourceStatusId: String(candidate.sourceStatusId || "")
+    });
+    history[appId] = entries.slice(-HISTORY_LIMIT);
+    await browser.storage.local.set({ [CHECK_HISTORY_KEY]: history });
+    return history[appId].length;
+  }
+
   async function inspectCandidate(candidate, context, forceRefresh = false) {
-    const metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh);
+    let metadata;
+    try {
+      metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh);
+    } catch (error) {
+      const failed = {
+        ...candidate,
+        owned: null,
+        claimable: false,
+        message: String(error?.message || error),
+        libraryCheckedAt: new Date().toISOString()
+      };
+      const checkHistoryCount = await appendCheckHistory(candidate, failed);
+      if (error && typeof error === "object") error.checkHistoryCount = checkHistoryCount;
+      throw error;
+    }
     const owned = appIsOwned(candidate.appId, metadata, context.library);
     const isGame = metadata.type === "game";
     const singleFreePackage = metadata.eligiblePackages.length === 1;
@@ -145,7 +182,7 @@
     else if (metadata.eligiblePackages.length > 1) message = "Multiple zero-cost licenses found; skipped to avoid choosing the wrong package.";
     else if (metadata.isFree) message = "Free to Play, but Steam has no verified zero-cost license package for automatic claiming.";
     else message = "No verified zero-cost free-license package is available.";
-    return {
+    const result = {
       ...candidate,
       title: metadata.title || candidate.title || `Steam app ${candidate.appId}`,
       type: metadata.type,
@@ -159,6 +196,8 @@
       libraryCheckedAt: new Date().toISOString(),
       message
     };
+    result.checkHistoryCount = await appendCheckHistory(candidate, result);
+    return result;
   }
 
   async function claimFreeLicense(packageId, sessionId) {
@@ -185,7 +224,9 @@
     throw new Error(code ? `Steam rejected the free-license request (code ${code}).` : "Steam did not confirm the free-license request.");
   }
 
-  async function runAutoWorkflow(targetId, onlyAppIds = null) {
+  async function runAutoWorkflow(targetId = "", onlyAppIds = null) {
+    targetId = String(targetId || "");
+    if (targetId && !/^\d{8,24}$/.test(targetId)) return { ok: false, message: "Invalid X history boundary." };
     if (workflowRunning) return { ok: false, message: "The Steam check is already running." };
     const { workflowState = {} } = await browser.storage.local.get("workflowState");
     if (workflowRunning) return { ok: false, message: "The Steam check is already running." };
@@ -206,8 +247,8 @@
       const byAppId = new Map(candidates.map((candidate) => [String(candidate.appId), candidate]));
 
       for (const post of posts) {
-        if (!/^\d{8,24}$/.test(String(post.id || "")) || !/^\d{8,24}$/.test(String(targetId || ""))) continue;
-        if (BigInt(post.id) > BigInt(targetId) || post.handle !== "@SteamGamesPC") continue;
+        if (!/^\d{8,24}$/.test(String(post.id || ""))) continue;
+        if ((targetId && BigInt(post.id) > BigInt(targetId)) || post.handle !== "@SteamGamesPC") continue;
         if (!sourceIsAccountPost({ sourceStatusId: String(post.id), sourceUrl: post.url })) continue;
         const urls = [...(post.steamLinks || []), post.text || ""];
         const found = new Set();
@@ -218,7 +259,7 @@
         }
         for (const appId of found) {
           const old = byAppId.get(appId);
-          const keepOldSource = old && sourceIsAccountPost(old) && sourceIsAtOrOlder(old, targetId);
+          const keepOldSource = old && sourceIsAccountPost(old) && sourceIsInScope(old, targetId);
           byAppId.set(appId, {
             ...(old || {}),
             appId,
@@ -238,7 +279,7 @@
       const only = Array.isArray(onlyAppIds) ? new Set(onlyAppIds.map(String)) : null;
       const candidatesToProcess = allCandidates.filter((candidate) =>
         /^\d{4,12}$/.test(String(candidate.appId || "")) &&
-        sourceIsAccountPost(candidate) && sourceIsAtOrOlder(candidate, targetId) && (!only || only.has(String(candidate.appId)))
+        sourceIsAccountPost(candidate) && sourceIsInScope(candidate, targetId) && (!only || only.has(String(candidate.appId)))
       );
       await browser.storage.local.set({ candidates: allCandidates });
       let checked = 0;
@@ -259,7 +300,9 @@
         if (checkedCandidate.claimable && !checkedCandidate.owned && checkedCandidate.eligiblePackages.length === 1) {
           const pkg = checkedCandidate.eligiblePackages[0];
           const attemptKey = `${candidate.appId}:${pkg.packageId}`;
-          const oldAttempt = claimHistory[attemptKey];
+          const storedAttempts = claimHistory[attemptKey];
+          const attempts = Array.isArray(storedAttempts) ? storedAttempts : storedAttempts ? [storedAttempts] : [];
+          const oldAttempt = attempts[attempts.length - 1];
           if (oldAttempt && Date.now() - Number(oldAttempt.at || 0) < CLAIM_RETRY_TTL_MS) {
             if (oldAttempt.accepted) acceptedIds.add(String(candidate.appId));
             checkedCandidate.claimable = false;
@@ -270,11 +313,17 @@
                 : "A recent claim attempt failed; skipping a repeat request for 24 hours.";
           } else {
             const attemptAt = Date.now();
-            claimHistory[attemptKey] = { at: attemptAt, state: "pending", accepted: null, message: "Claim request pending." };
+            attempts.push({ at: attemptAt, state: "pending", accepted: null, message: "Claim request pending." });
+            claimHistory[attemptKey] = attempts.slice(-HISTORY_LIMIT);
             await browser.storage.local.set({ [CLAIM_HISTORY_KEY]: claimHistory });
             try {
               const result = await claimFreeLicense(pkg.packageId, session.sessionId);
-              claimHistory[attemptKey] = { at: attemptAt, state: "complete", accepted: result.accepted, message: result.message };
+              claimHistory[attemptKey][claimHistory[attemptKey].length - 1] = {
+                at: attemptAt,
+                state: "complete",
+                accepted: result.accepted,
+                message: result.message
+              };
               checkedCandidate.message = result.message;
               checkedCandidate.claimable = false;
               if (result.accepted) {
@@ -282,7 +331,12 @@
                 acceptedIds.add(String(candidate.appId));
               }
             } catch (error) {
-              claimHistory[attemptKey] = { at: attemptAt, state: "failed", accepted: false, message: error.message };
+              claimHistory[attemptKey][claimHistory[attemptKey].length - 1] = {
+                at: attemptAt,
+                state: "failed",
+                accepted: false,
+                message: error.message
+              };
               checkedCandidate.message = error.message;
               checkedCandidate.claimable = false;
             }

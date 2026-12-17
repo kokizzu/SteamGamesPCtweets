@@ -4,7 +4,6 @@ const X_ORIGIN = "https://x.com/*";
 const STEAM_ORIGIN = "https://store.steampowered.com/*";
 const STORE = "https://store.steampowered.com";
 const TARGET_STATUS_ID = "2131255657508831270";
-const DEFAULT_START_ID = "2131354810356297736";
 const TARGET_POST_URL = `https://x.com/SteamGamesPC/status/${TARGET_STATUS_ID}`;
 const SEED_CANDIDATES = [
   { appId: "3026390", title: "Bomb And Conquer", sourceStatusId: TARGET_STATUS_ID, sourceUrl: TARGET_POST_URL },
@@ -14,7 +13,6 @@ const SEED_CANDIDATES = [
 ];
 
 const $ = (id) => document.getElementById(id);
-const targetInput = $("target-id");
 const xStatus = $("x-status");
 const steamStatus = $("steam-status");
 let searchMatches = [];
@@ -126,8 +124,11 @@ async function readOwnedLibrary() {
   return SteamGamesSteam.readOwnedLibrary();
 }
 
-async function inspectApp(appId, context) {
-  return SteamGamesSteam.inspectCandidate({ appId: String(appId), title: `Steam app ${appId}` }, context);
+async function inspectApp(candidate, context) {
+  const entry = typeof candidate === "object"
+    ? candidate
+    : { appId: String(candidate), title: `Steam app ${candidate}` };
+  return SteamGamesSteam.inspectCandidate(entry, context);
 }
 
 async function steamContext() {
@@ -213,15 +214,29 @@ async function renderPosts() {
 }
 
 async function renderCandidates() {
-  const { candidates = [] } = await readStore("candidates");
+  const {
+    candidates = [],
+    steamCheckHistory = {},
+    steamClaimHistory = {}
+  } = await readStore(["candidates", "steamCheckHistory", "steamClaimHistory"]);
   const list = $("candidates");
   list.replaceChildren();
   let selectable = 0;
   for (const candidate of candidates) {
+    const appId = String(candidate.appId);
+    const checks = Array.isArray(steamCheckHistory[appId]) ? steamCheckHistory[appId] : [];
+    const claims = Object.entries(steamClaimHistory)
+      .filter(([key]) => key.startsWith(`${appId}:`))
+      .flatMap(([key, value]) => (Array.isArray(value) ? value : value ? [value] : []).map((attempt) => ({
+        ...attempt,
+        packageId: key.slice(appId.length + 1)
+      })))
+      .sort((left, right) => Number(right.at || 0) - Number(left.at || 0));
     const card = makeNode("article", "candidate-card");
     const title = makeNode("p", "candidate-title", candidate.title || `Steam app ${candidate.appId}`);
     const cacheNote = candidate.metadataCacheHit ? " · Store details from cache" : "";
-    const details = makeNode("p", "candidate-detail", `App ${candidate.appId} · ${candidate.message || "Not checked"}${cacheNote}`);
+    const historyCount = checks.length || claims.length ? ` · History: ${checks.length} checks, ${claims.length} claim attempts` : "";
+    const details = makeNode("p", "candidate-detail", `App ${candidate.appId} · ${candidate.message || "Not checked"}${cacheNote}${historyCount}`);
     const meta = makeNode("div", "candidate-meta");
     meta.append(makeNode("span", "", candidateSource(candidate)));
     if (candidate.sourceUrl) meta.append(makeSafeLink(candidate.sourceUrl, "Source"));
@@ -251,6 +266,22 @@ async function renderCandidates() {
     });
     actions.append(open, remove);
     card.append(title, details, meta, actions);
+    if (checks.length || claims.length) {
+      const history = document.createElement("details");
+      history.className = "candidate-history";
+      history.append(makeNode("summary", "", "View check and claim history"));
+      const entries = makeNode("div", "candidate-history-list");
+      for (const check of checks.slice(-5).reverse()) {
+        const checkedAt = new Date(check.checkedAt).toLocaleString();
+        entries.append(makeNode("p", "", `${checkedAt} · Check: ${check.message}${check.metadataCacheHit ? " · cached Store details" : ""}`));
+      }
+      for (const claim of claims.slice(0, 5)) {
+        const claimedAt = new Date(Number(claim.at)).toLocaleString();
+        entries.append(makeNode("p", "", `${claimedAt} · Claim ${claim.packageId}: ${claim.message || claim.state}`));
+      }
+      history.append(entries);
+      card.append(history);
+    }
     list.append(card);
   }
   $("claim-games").dataset.selectable = String(selectable);
@@ -275,15 +306,15 @@ async function renderCollectorState() {
     : "";
   setText(xStatus, `${collectorState.message || collectorState.phase}${detail}`);
   $("stop-x").disabled = collectorState.phase !== "running";
-  if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !collectorState.anchorReached))) {
+  if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !(collectorState.visibleAccountPosts > 0)))) {
     const { workflowState = {} } = await readStore("workflowState");
-    if (workflowState.phase === "collecting" && workflowState.targetId === collectorState.targetId) {
+    if (workflowState.phase === "collecting" && workflowState.scope === collectorState.scope) {
       const stopped = collectorState.phase === "stopped";
       await writeStore({
         workflowState: {
           ...workflowState,
           phase: stopped ? "stopped" : "error",
-          message: stopped ? "Steam check skipped because collection stopped before the start point." : `Steam check skipped: ${collectorState.message}`,
+          message: stopped ? "Steam check skipped because collection stopped before finding any posts." : `Steam check skipped: ${collectorState.message}`,
           updatedAt: Date.now()
         }
       });
@@ -318,8 +349,6 @@ async function openXProfile() {
 async function startXCollection() {
   try {
     await requestWorkflowHosts();
-    const targetId = targetInput.value.trim();
-    if (!/^\d{8,24}$/.test(targetId)) throw new Error("Enter a numeric X post ID.");
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !tab.url) throw new Error("Firefox could not identify the active tab.");
     const url = new URL(tab.url);
@@ -327,11 +356,11 @@ async function startXCollection() {
       throw new Error("Switch the active tab to the @SteamGamesPC profile timeline, then start again.");
     }
     await writeStore({
-      collectorState: { phase: "starting", message: "Starting the feed collector…", targetId, tabId: tab.id, scrolls: 0, count: 0, targetFound: false, anchorReached: false },
-      workflowState: { phase: "collecting", message: "Collecting original posts; Steam check and safe claims will run after the start ID is reached.", targetId, startedAt: Date.now() }
+      collectorState: { phase: "starting", message: "Starting the feed collector from newest posts…", scope: "all-history", tabId: tab.id, scrolls: 0, count: 0 },
+      workflowState: { phase: "collecting", message: "Collecting original posts from newest to older; Steam check and safe claims run when the feed ends.", scope: "all-history", startedAt: Date.now() }
     });
     await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["x-collector.js"] });
-    await browser.tabs.sendMessage(tab.id, { type: "X_START", targetId, tabId: tab.id });
+    await browser.tabs.sendMessage(tab.id, { type: "X_START", tabId: tab.id });
     await renderCollectorState();
   } catch (error) {
     setText(xStatus, error.message);
@@ -351,15 +380,33 @@ async function stopXCollection() {
 }
 
 async function exportPosts() {
-  const { posts = [], candidates = [], collectorState = {} } = await readStore(["posts", "candidates", "collectorState"]);
+  const {
+    posts = [],
+    candidates = [],
+    collectorState = {},
+    steamCheckHistory = {},
+    steamClaimHistory = {}
+  } = await readStore(["posts", "candidates", "collectorState", "steamCheckHistory", "steamClaimHistory"]);
+  const exportedCandidates = candidates.map(({ appId, title, sourceStatusId, sourceUrl, message, owned, claimable }) => {
+    const appKey = String(appId);
+    const claimHistory = Object.entries(steamClaimHistory)
+      .filter(([key]) => key.startsWith(`${appKey}:`))
+      .flatMap(([key, value]) => (Array.isArray(value) ? value : value ? [value] : []).map((attempt) => ({
+        ...attempt,
+        packageId: key.slice(appKey.length + 1)
+      })));
+    return {
+      appId, title, sourceStatusId, sourceUrl, message, owned, claimable,
+      checkHistory: steamCheckHistory[appKey] || [],
+      claimHistory
+    };
+  });
   const payload = {
     exportedAt: new Date().toISOString(),
     account: "@SteamGamesPC",
-    targetStatusId: collectorState.targetId || DEFAULT_START_ID,
+    scope: collectorState.scope || "all-history",
     posts,
-    candidates: candidates.map(({ appId, title, sourceStatusId, sourceUrl, message, owned, claimable }) => ({
-      appId, title, sourceStatusId, sourceUrl, message, owned, claimable
-    }))
+    candidates: exportedCandidates
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const objectUrl = URL.createObjectURL(blob);
@@ -501,7 +548,7 @@ async function checkLibrary() {
     let checked = 0;
     for (const candidate of candidates) {
       try {
-        const details = await inspectApp(String(candidate.appId), context);
+        const details = await inspectApp(candidate, context);
         await saveCandidate({ ...candidate, ...details, sourceStatusId: candidate.sourceStatusId || "", sourceUrl: candidate.sourceUrl || "", sourceText: candidate.sourceText || "" });
       } catch (error) {
         await saveCandidate({ ...candidate, owned: null, claimable: false, eligiblePackages: [], message: error.message });
@@ -525,8 +572,7 @@ async function claimSelected() {
   if (!selected.length) return;
   try {
     await requestHost(STEAM_ORIGIN, "Steam Store");
-    const targetId = targetInput.value.trim();
-    const result = await browser.runtime.sendMessage({ type: "STEAM_PROCESS_SELECTED", targetId, appIds: selected });
+    const result = await browser.runtime.sendMessage({ type: "STEAM_PROCESS_SELECTED", targetId: "", appIds: selected });
     await renderCandidates();
     setText(steamStatus, result.message || (result.ok ? "Selected games were processed." : "Steam processing failed."));
   } catch (error) {
@@ -558,13 +604,12 @@ $("claim-games").addEventListener("click", () => void claimSelected());
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.posts) void renderPosts();
-  if (changes.candidates) void renderCandidates();
+  if (changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderCandidates();
   if (changes.collectorState) void renderCollectorState();
   if (changes.workflowState) void renderWorkflowState();
 });
 
 void (async () => {
-  targetInput.value = DEFAULT_START_ID;
   await ensureSeeds();
   await render();
 })();

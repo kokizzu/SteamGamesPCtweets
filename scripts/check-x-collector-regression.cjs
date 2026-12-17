@@ -118,7 +118,8 @@ async function main() {
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
   const page = new MockElement("main");
   page.append(newer, wrongAccount, sample, older, repost);
-  const scroller = { scrollTop: 0, scrollHeight: 100 };
+  const scroller = { scrollTop: 900, scrollHeight: 100 };
+  let scrollToTopCalls = 0;
   const document = {
     querySelectorAll: (selector) => descendants(page, selector),
     scrollingElement: scroller,
@@ -153,7 +154,11 @@ async function main() {
     browser,
     document,
     location: { hostname: "x.com", pathname: "/SteamGamesPC", href: "https://x.com/SteamGamesPC" },
-    window: { innerHeight: 800, scrollBy() {} },
+    window: {
+      innerHeight: 800,
+      scrollBy() {},
+      scrollTo(_x, y) { scrollToTopCalls += 1; scroller.scrollTop = y; }
+    },
     URL,
     setTimeout(callback) { callback(); return 0; }
   });
@@ -161,23 +166,27 @@ async function main() {
   vm.runInContext(fs.readFileSync(collectorPath, "utf8"), context, { filename: collectorPath });
   assert.equal(listeners.length, 1, "collector installs its message listener");
 
-  const started = listeners[0]({ type: "X_START", targetId: START_ID, tabId: 7 });
+  const started = listeners[0]({ type: "X_START", tabId: 7 });
   await started;
-  await Promise.race([
-    workflowDone,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("collector did not reach the supplied status")), 2000))
-  ]);
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("collector did not finish the no-ID scan")), 2000);
+    workflowDone.then((result) => {
+      clearTimeout(timeout);
+      resolve(result);
+    }, reject);
+  });
 
   const posts = stored.posts || [];
   const ids = Array.from(posts, (post) => String(post.id));
-  assert.deepEqual(ids, [START_ID, OLDER_ID], "the example and older original post are saved in descending order");
-  assert.deepEqual(Array.from(posts[0].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
+  assert.deepEqual(ids, ["2131400000000000000", START_ID, OLDER_ID], "newer, example, and older original posts are saved in descending order without a cutoff");
+  assert.deepEqual(Array.from(posts[1].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
-  assert.equal(stored.collectorState.anchorReached, true, "the supplied example status is reached");
-  assert.equal(stored.collectorState.count, 2, "the saved count includes only the example and older in-scope original");
-  assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === START_ID), "completion starts the automatic Steam workflow");
+  assert.equal(stored.collectorState.scope, "all-history", "the collector scans without a user-supplied starting ID");
+  assert.equal(scrollToTopCalls, 1, "the collector starts at the newest end of the profile timeline");
+  assert.equal(stored.collectorState.count, 3, "the saved count includes all three original account posts");
+  assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
 
-  console.log("X collector regression passed: supplied status, older post, expanded Steam link, and exact-account filtering.");
+  console.log("X collector regression passed: no-ID full-history scan, expanded Steam link, and exact-account filtering.");
 }
 
 main().catch((error) => {

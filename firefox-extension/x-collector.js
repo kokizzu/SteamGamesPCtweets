@@ -135,13 +135,11 @@
     });
   }
 
-  async function saveRecords(records, targetId) {
+  async function saveRecords(records) {
     if (!records.length) return;
     const { posts = [] } = await browser.storage.local.get("posts");
     const byId = new Map(posts.map((post) => [String(post.id), post]));
-    for (const record of records) {
-      if (compareIds(record.id, targetId) <= 0) byId.set(String(record.id), record);
-    }
+    for (const record of records) byId.set(String(record.id), record);
     const merged = [...byId.values()].sort((a, b) => compareIds(b.id, a.id));
     await browser.storage.local.set({ posts: merged });
   }
@@ -159,43 +157,30 @@
   const seenIds = new Set();
   const seenSteamLinks = new Set();
 
-  function notifyWorkflow(targetId, tabId) {
-    void browser.runtime.sendMessage({ type: "X_COLLECTION_DONE", targetId, tabId }).catch(() => {});
+  function notifyWorkflow(tabId) {
+    void browser.runtime.sendMessage({ type: "X_COLLECTION_DONE", targetId: "", tabId }).catch(() => {});
   }
 
-  async function scan(targetId) {
+  async function scan() {
     const records = [];
-    let targetFound = false;
     let oldestSeenId = "";
-    let oldestInScopeId = "";
     for (const article of visibleArticles()) {
       const record = recordFromArticle(article);
       if (!record) continue;
       seenIds.add(record.id);
       for (const link of record.steamLinks) seenSteamLinks.add(link);
-      if (record.id === targetId) targetFound = true;
       if (!oldestSeenId || compareIds(record.id, oldestSeenId) < 0) oldestSeenId = record.id;
-      if (compareIds(record.id, targetId) <= 0) {
-        records.push(record);
-        if (!oldestInScopeId || compareIds(record.id, oldestInScopeId) < 0) oldestInScopeId = record.id;
-      }
+      records.push(record);
     }
-    await saveRecords(records, targetId);
+    await saveRecords(records);
     return {
-      targetFound,
-      anchorReached: Boolean(oldestSeenId && compareIds(oldestSeenId, targetId) <= 0),
       oldestSeenId,
-      oldestInScopeId,
       visibleAccountPosts: seenIds.size,
       visibleSteamLinks: seenSteamLinks.size
     };
   }
 
-  async function run(targetId, tabId) {
-    if (!/^\d{8,24}$/.test(targetId)) {
-      await writeState({ phase: "error", message: "Enter a numeric X post ID." });
-      return;
-    }
+  async function run(tabId) {
     if (location.hostname !== "x.com" || !accountPath(location.pathname)) {
       await writeState({ phase: "error", message: "Open the @SteamGamesPC profile timeline before starting." });
       return;
@@ -204,63 +189,64 @@
     running = true;
     stoppedByUser = false;
     currentScrolls = 0;
-    let targetFound = false;
-    let anchorReached = false;
+    seenIds.clear();
+    seenSteamLinks.clear();
     let oldestSeenId = "";
-    let oldestInScopeId = "";
     let unchangedOldestPages = 0;
+    let emptyScans = 0;
     const maxScrolls = 180;
     await writeState({
       phase: "running",
-      message: "Reading original @SteamGamesPC posts and looking for the start ID.",
-      targetId,
-      targetFound: false,
+      message: "Reading original @SteamGamesPC posts from newest to older.",
+      scope: "all-history",
+      targetId: "",
       scrolls: 0,
       tabId,
       startedAt: new Date().toISOString()
     });
+    const scroller = document.scrollingElement || document.documentElement;
+    if (scroller) scroller.scrollTop = 0;
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+    await sleep(500);
 
     for (let scrolls = 0; scrolls < maxScrolls && running; scrolls += 1) {
       currentScrolls = scrolls + 1;
-      const result = await scan(targetId);
-      targetFound ||= result.targetFound;
-      anchorReached ||= result.anchorReached;
+      const result = await scan();
       if (result.oldestSeenId) {
         if (oldestSeenId === result.oldestSeenId) unchangedOldestPages += 1;
         else unchangedOldestPages = 0;
         oldestSeenId = result.oldestSeenId;
+        emptyScans = 0;
+      } else {
+        emptyScans += 1;
       }
-      if (result.oldestInScopeId) oldestInScopeId = result.oldestInScopeId;
       const { posts = [] } = await browser.storage.local.get("posts");
-      const inScopeCount = posts.filter((post) => compareIds(post.id, targetId) <= 0).length;
+      const savedCount = posts.length;
       await writeState({
         phase: "running",
-        message: anchorReached ? "Start point reached; collecting this post and older originals." : "Scrolling the account timeline to the start point.",
-        targetId,
-        targetFound,
-        anchorReached,
+        message: "Scrolling from newest to older @SteamGamesPC originals.",
+        scope: "all-history",
+        targetId: "",
         scrolls: scrolls + 1,
         oldestSeenId,
-        oldestInScopeId,
         visibleAccountPosts: result.visibleAccountPosts,
         visibleSteamLinks: result.visibleSteamLinks,
-        count: inScopeCount,
+        count: savedCount,
         tabId
       });
 
-      if (anchorReached && unchangedOldestPages >= 8) {
+      if (result.visibleAccountPosts > 0 && unchangedOldestPages >= 8) {
         running = false;
-        await writeState({ phase: "done", message: "No older posts loaded after repeated scrolls.", targetFound, anchorReached, scrolls: scrolls + 1, oldestSeenId, oldestInScopeId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: inScopeCount, tabId });
-        notifyWorkflow(targetId, tabId);
+        await writeState({ phase: "done", message: "No older posts loaded after repeated scrolls; starting the Steam check.", scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
+        notifyWorkflow(tabId);
         return;
       }
-      if (!anchorReached && unchangedOldestPages >= 10) {
+      if (emptyScans >= 10 && seenIds.size === 0) {
         running = false;
-        await writeState({ phase: "error", message: `No account posts reached the start ID yet (${result.visibleAccountPosts} recognized posts, ${result.visibleSteamLinks} Steam links). Check the active profile and ID, then retry.`, targetFound: false, anchorReached: false, scrolls: scrolls + 1, oldestSeenId, oldestInScopeId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: inScopeCount, tabId });
+        await writeState({ phase: "error", message: `No original account posts were recognized after ${scrolls + 1} scrolls (${result.visibleAccountPosts} posts, ${result.visibleSteamLinks} Steam links). Check the active profile and retry.`, scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
         return;
       }
 
-      const scroller = document.scrollingElement || document.documentElement;
       const oldTop = scroller.scrollTop;
       window.scrollBy(0, Math.max(500, Math.floor(window.innerHeight * 0.82)));
       await sleep(1500);
@@ -272,32 +258,31 @@
 
     running = false;
     const { posts = [] } = await browser.storage.local.get("posts");
-    const inScopeCount = posts.filter((post) => compareIds(post.id, targetId) <= 0).length;
+    const savedCount = posts.length;
     if (stoppedByUser) {
-      await writeState({ phase: "stopped", message: "Scrolling stopped. Collected posts are saved locally.", targetFound, anchorReached, scrolls: currentScrolls, oldestSeenId, oldestInScopeId, visibleAccountPosts: seenIds.size, visibleSteamLinks: seenSteamLinks.size, count: inScopeCount, tabId });
-      if (anchorReached) notifyWorkflow(targetId, tabId);
+      await writeState({ phase: "stopped", message: "Scrolling stopped. Collected posts are saved locally.", scope: "all-history", targetId: "", scrolls: currentScrolls, oldestSeenId, visibleAccountPosts: seenIds.size, visibleSteamLinks: seenSteamLinks.size, count: savedCount, tabId });
+      if (seenIds.size > 0) notifyWorkflow(tabId);
       return;
     }
     await writeState({
-      phase: anchorReached ? "done" : "error",
-      message: anchorReached ? "Scroll limit reached; collected posts are saved locally." : `Scroll limit reached before the start ID (${seenIds.size} recognized posts, ${seenSteamLinks.size} Steam links).`,
-      targetFound,
-      anchorReached,
+      phase: seenIds.size > 0 ? "done" : "error",
+      message: seenIds.size > 0 ? `Scroll limit reached after saving ${seenIds.size} posts; starting the Steam check.` : `Scroll limit reached with no recognized posts (${seenSteamLinks.size} Steam links).`,
+      scope: "all-history",
+      targetId: "",
       scrolls: maxScrolls,
       oldestSeenId,
-      oldestInScopeId,
       visibleAccountPosts: seenIds.size,
       visibleSteamLinks: seenSteamLinks.size,
-      count: inScopeCount,
+      count: savedCount,
       tabId
     });
-    if (anchorReached) notifyWorkflow(targetId, tabId);
+    if (seenIds.size > 0) notifyWorkflow(tabId);
   }
 
   browser.runtime.onMessage.addListener((message) => {
     if (message?.type === "X_START") {
       if (running) return Promise.resolve({ ok: false, message: "Collection is already running." });
-      void run(String(message.targetId || ""), Number(message.tabId || 0));
+      void run(Number(message.tabId || 0));
       return Promise.resolve({ ok: true });
     }
     if (message?.type === "X_STOP") {

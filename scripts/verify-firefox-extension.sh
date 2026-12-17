@@ -13,6 +13,7 @@ test -f "$extension_dir/x-collector.js"
 test -f "$extension_dir/steam-core.js"
 test -f "$extension_dir/background.js"
 test -f "scripts/check-x-collector-regression.cjs"
+test -f "scripts/check-steam-history-regression.cjs"
 
 jq -e '
   .manifest_version == 3
@@ -31,5 +32,6 @@ node --check "$extension_dir/steam-core.js"
 node --check "$extension_dir/background.js"
 bash -n scripts/verify-firefox-extension.sh
 node scripts/check-x-collector-regression.cjs
+node scripts/check-steam-history-regression.cjs
 
-printf '%s\n' 'Firefox extension manifest and JavaScript syntax are valid.'
+printf '%s\n' 'Firefox extension manifest, JavaScript, and workflow regressions are valid.'
