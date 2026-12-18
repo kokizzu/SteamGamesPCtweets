@@ -31,6 +31,8 @@ The supplied Dec 11 status is preloaded with Bomb And Conquer (3026390), Pushlin
 
 ## Check and add Steam games
 
+The popup and background queue share a five-second minimum interval between Steam Store request starts. This covers session, ownership, app details, title search, claims and verification. Cache hits and X scrolling do not wait for the Steam timer.
+
 The saved-post table counts each Steam app once per post and once overall for the library totals. Expand the game list for clickable Steam and X links. Checks use the latest recorded result per linked app, including failed attempts. An accepted claim counts as added only after library confirmation. Unlinked candidates are excluded. The JSON export includes this table and the per-game results.
 
 1. Sign in to the Steam Store in this Firefox profile.

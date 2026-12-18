@@ -7,6 +7,23 @@
   const CLAIM_RETRY_TTL_MS = 24 * 60 * 60 * 1000;
   const HISTORY_LIMIT = 50;
   let workflowRunning = false;
+  const STEAM_INTERVAL_MS = 5000;
+
+  // The popup and background page share the extension origin and this lock.
+  async function steamFetch(input, options) {
+    if (new URL(input).origin !== STORE) throw new Error("Expected a Steam Store URL.");
+    return navigator.locks.request("steam-store-request", async () => {
+      const { steamNextRequestAt = 0 } = await browser.storage.local.get("steamNextRequestAt");
+      const wait = Math.min(STEAM_INTERVAL_MS, steamNextRequestAt - Date.now());
+      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      const nextStart = Date.now() + STEAM_INTERVAL_MS;
+      try {
+        return await fetch(input, options);
+      } finally {
+        await browser.storage.local.set({ steamNextRequestAt: nextStart });
+      }
+    });
+  }
 
   function idsFromLibraryField(value) {
     if (Array.isArray(value)) return new Set(value.map((item) => String(item)).filter((item) => /^\d+$/.test(item)));
@@ -15,7 +32,7 @@
   }
 
   async function readSteamSession() {
-    const response = await fetch(`${STORE}/?l=english`, { credentials: "include", cache: "no-store" });
+    const response = await steamFetch(`${STORE}/?l=english`, { credentials: "include", cache: "no-store" });
     if (!response.ok) throw new Error(`Steam session check failed (${response.status}).`);
     const html = await response.text();
     const sessionId = html.match(/g_sessionID\s*=\s*["']([^"']+)["']/)?.[1] || "";
@@ -32,7 +49,7 @@
   }
 
   async function readOwnedLibrary() {
-    const response = await fetch(`${STORE}/dynamicstore/userdata/`, { credentials: "include", cache: "no-store" });
+    const response = await steamFetch(`${STORE}/dynamicstore/userdata/`, { credentials: "include", cache: "no-store" });
     if (!response.ok) throw new Error(`Steam library check failed (${response.status}).`);
     let data;
     try {
@@ -81,7 +98,7 @@
     url.searchParams.set("appids", String(appId));
     url.searchParams.set("cc", country);
     url.searchParams.set("l", "english");
-    const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+    const response = await steamFetch(url, { credentials: "omit", cache: "no-store" });
     if (!response.ok) throw new Error(`Steam Store details failed for ${appId} (${response.status}).`);
     const payload = await response.json();
     const result = payload?.[String(appId)];
@@ -202,7 +219,7 @@
 
   async function claimFreeLicense(packageId, sessionId) {
     const body = new URLSearchParams({ ajax: "true", sessionid: sessionId });
-    const response = await fetch(`${STORE}/freelicense/addfreelicense/${encodeURIComponent(packageId)}`, {
+    const response = await steamFetch(`${STORE}/freelicense/addfreelicense/${encodeURIComponent(packageId)}`, {
       method: "POST",
       credentials: "include",
       cache: "no-store",
@@ -389,6 +406,7 @@
   }
 
   globalThis.SteamGamesSteam = {
+    steamFetch,
     readSteamSession,
     readOwnedLibrary,
     getAppMetadata,

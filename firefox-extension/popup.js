@@ -607,7 +607,7 @@ async function searchGame() {
     url.searchParams.set("term", query);
     url.searchParams.set("l", "english");
     url.searchParams.set("cc", country);
-    const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+    const response = await SteamGamesSteam.steamFetch(url, { credentials: "omit", cache: "no-store" });
     if (!response.ok) throw new Error(`Steam search failed (${response.status}).`);
     const payload = await response.json();
     const items = Array.isArray(payload.items) ? payload.items : Array.isArray(payload.results) ? payload.results : [];

@@ -26,6 +26,15 @@ async function main() {
   let appDetailsCalls = 0;
   let claimCalls = 0;
   let libraryCalls = 0;
+  const starts = [];
+  let now = Date.now();
+  const initialTime = now;
+  let lock = Promise.resolve();
+  const navigator = { locks: { request(_name, work) {
+    const result = lock.then(work);
+    lock = result.catch(() => {});
+    return result;
+  } } };
   const state = {
     posts: [{
       id: STATUS_ID,
@@ -49,6 +58,7 @@ async function main() {
     }
   };
   const fetch = async (input, init = {}) => {
+    starts.push(now);
     const url = String(input);
     if (url === `${STORE}/?l=english`) {
       return response({ text: 'var g_sessionID = "fixture-session"; var g_AccountID = 76561197960265728; var g_strCountryCode = "US";' });
@@ -86,7 +96,10 @@ async function main() {
     throw new Error(`Unexpected fixture request to ${new URL(url).origin}${new URL(url).pathname}`);
   };
 
-  const context = vm.createContext({ browser, fetch, URL, URLSearchParams, console });
+  const context = vm.createContext({ browser, fetch, URL, URLSearchParams, console, navigator,
+    Date: class extends Date { static now() { return now; } },
+    setTimeout(callback, delay) { now += delay; callback(); }
+  });
   const corePath = path.join(projectRoot, "firefox-extension", "steam-core.js");
   vm.runInContext(fs.readFileSync(corePath, "utf8"), context, { filename: corePath });
 
@@ -126,6 +139,14 @@ async function main() {
   assert.equal(claimHistory.length, 1, "the successful claim attempt remains in history");
   assert.equal(claimHistory[0].accepted, true, "claim history records Steam's acceptance");
   assert.equal(state.candidates[0].owned, true, "the saved candidate shows verified ownership");
+  assert.equal(starts[0], initialTime, "first Steam request starts immediately");
+  assert(starts.slice(1).every((start, i) => start - starts[i] >= 5000), "space every Steam request by five seconds");
+  await Promise.all([context.SteamGamesSteam.readOwnedLibrary(), context.SteamGamesSteam.readSteamSession()]);
+  assert.equal(starts.at(-1) - starts.at(-2), 5000, "concurrent callers share the same delay");
+  await assert.rejects(context.SteamGamesSteam.steamFetch(STORE + "/failed"), /Unexpected fixture/);
+  await context.SteamGamesSteam.readOwnedLibrary();
+  assert.equal(starts.at(-1) - starts.at(-2), 5000, "failed requests count toward the delay");
+  console.log("Steam pacing passed for", starts.length, "requests with a simulated clock.");
 
   console.log("Steam history regression passed: automatic claim, ownership verification, cached details, and persistent check/claim history.");
 }
