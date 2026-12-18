@@ -41,12 +41,26 @@ async function main() {
     tabs: { query: async () => [{ id: 7, ...sender }], sendMessage: async (_, m) => { started = m.type === "X_START"; } },
     scripting: { executeScript: async () => {} }
   };
-  await vm.runInNewContext(popup + "\nstartXCollection()", {
+  const report = await vm.runInNewContext(popup + "\nstartXCollection().then(() => linkedReport)", {
     browser, URL, document: { getElementById: () => ({}) }, fetch: async () => ({ json: async () => local })
   });
   assert(started);
   assert.deepEqual(state.posts.map(p => p.id), ids);
   assert(state.posts.every(p => p.text && p.fromEmbed));
+  const initial = report(state);
+  console.log(initial.rows);
+  assert.equal(initial.games.length, new Set(state.posts.flatMap(p => p.steamLinks)).size);
+  const saved = { ...post, steamLinks: ["1", "2", "3", "4"].map(n => "https://store.steampowered.com/app/100" + n + "/") };
+  const rows = report({
+    posts: [saved, saved],
+    steamCheckHistory: { 1001: [{owned:true}], 1002: [{owned:false, checkedAt:"2026-01-01"}], 1003: [{owned:false}], 9999: [{owned:true}] },
+    candidates: [{appId:"1002", owned:true, libraryCheckedAt:"2026-01-02"}],
+    steamClaimHistory: { "1002:9": [{accepted:true}], "1003:7": [{accepted:true}] }
+  }).rows;
+  assert.equal(rows["Steam games checked"], "3 / 4");
+  assert.equal(rows["Games already owned"], 1);
+  assert.equal(rows["Games added and verified"], 1);
+  assert.equal(rows["Awaiting Steam verification"], 1);
   console.log("Start repaired", ids.length, "posts with", new Set(state.posts.flatMap(p => p.steamLinks)).size, "unique Steam apps");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

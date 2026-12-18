@@ -31,6 +31,8 @@ The supplied Dec 11 status is preloaded with Bomb And Conquer (3026390), Pushlin
 
 ## Check and add Steam games
 
+The saved-post table counts each Steam app once per post and once overall for the library totals. Expand the game list for clickable Steam and X links. Checks use the latest recorded result per linked app, including failed attempts. An accepted claim counts as added only after library confirmation. Unlinked candidates are excluded. The JSON export includes this table and the per-game results.
+
 1. Sign in to the Steam Store in this Firefox profile.
 2. **Start scan and auto-add** checks ownership and Store details after it finishes collecting. The separate **Check ownership and free licenses** and **Add selected** controls remain available for manual follow-up.
 3. The extension marks an item added only after Steam reports it in the account library. A claim Steam accepted but has not yet exposed in the library is marked pending verification.

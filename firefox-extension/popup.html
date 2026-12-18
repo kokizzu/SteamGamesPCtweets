@@ -27,6 +27,16 @@
         <button id="stop-x" class="secondary" disabled>Stop</button>
       </div>
       <p id="x-status" class="status" role="status" aria-live="polite">Start scrolls from the newest original posts through older available history, then checks and adds verified free licenses automatically.</p>
+      <table class="totals">
+        <caption>Saved posts and linked games</caption>
+        <tbody id="totals"></tbody>
+      </table>
+      <details id="linked-details">
+        <summary>View games, Steam links and source posts</summary>
+        <table><thead><tr><th>Steam game</th><th>Source</th><th>Latest result</th></tr></thead>
+          <tbody id="linked-games"></tbody>
+        </table>
+      </details>
       <div class="button-row compact">
         <button id="export-posts" class="text-button">Export collected posts</button>
         <button id="clear-posts" class="text-button danger">Clear posts</button>

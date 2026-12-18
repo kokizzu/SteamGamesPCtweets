@@ -160,6 +160,74 @@ async function renderAccess() {
   $("steam-access").classList.toggle("on", steamAllowed);
 }
 
+function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, steamClaimHistory = {} }) {
+  const sources = new Map();
+  const postsById = new Map(posts.filter(isSteamGamesPcSource).map(p => [p.id, p]));
+  let links = 0;
+  let withSteam = 0;
+  for (const post of postsById.values()) {
+    const ids = idsInPost(post);
+    if (ids.length) withSteam++;
+    links += ids.length;
+    for (const id of ids) if (!sources.has(id)) sources.set(id, post.url);
+  }
+  const byId = new Map(candidates.map(c => [String(c.appId), c]));
+  const accepted = new Set();
+  for (const [key, attempts] of Object.entries(steamClaimHistory)) {
+    if ([].concat(attempts).some(a => a?.accepted === true)) accepted.add(key.split(":")[0]);
+  }
+  let checked = 0, added = 0, owned = 0, pending = 0, errors = 0;
+  const games = [];
+  for (const [id, source] of sources) {
+    const candidate = byId.get(id);
+    const last = steamCheckHistory[id]?.at(-1);
+    const attempted = Boolean(last || candidate?.libraryCheckedAt);
+    const current = candidate?.libraryCheckedAt && (!last?.checkedAt || candidate.libraryCheckedAt >= last.checkedAt)
+      ? candidate : last;
+    let result = "Unchecked";
+    if (attempted) {
+      checked++;
+      if (current?.owned === true && accepted.has(id)) { added++; result = "Added"; }
+      else if (current?.owned === true) { owned++; result = "Already owned"; }
+      else if (accepted.has(id)) { pending++; result = "Awaiting verification"; }
+      else if (last ? last.owned == null : current?.owned == null) { errors++; result = "Check failed"; }
+      else result = "Not owned";
+    }
+    games.push({ id, source, title: candidate?.title || last?.title || `App ${id}`, result });
+  }
+  return { games, rows: {
+    "X post links": postsById.size,
+    "Posts with Steam links": withSteam,
+    "Steam game links across posts": links,
+    "Unique Steam games": sources.size,
+    "Steam games checked": `${checked} / ${sources.size}`,
+    "Checks failed": errors,
+    "Games already owned": checked > errors ? owned : "—",
+    "Games added and verified": added,
+    "Awaiting Steam verification": pending
+  } };
+}
+
+async function renderLinkedReport() {
+  const report = linkedReport(await readStore(["posts", "candidates", "steamCheckHistory", "steamClaimHistory"]));
+  $("totals").replaceChildren(...Object.entries(report.rows).map(([label, count]) => {
+    const row = makeNode("tr");
+    row.append(makeNode("th", "", label), makeNode("td", "", count));
+    return row;
+  }));
+  $("linked-details").hidden = !report.games.length;
+  if (!$("linked-details").open) return;
+  $("linked-games").replaceChildren(...report.games.map(game => {
+    const row = makeNode("tr");
+    const title = makeNode("td");
+    const source = makeNode("td");
+    title.append(makeSafeLink(`${STORE}/app/${game.id}/`, game.title));
+    source.append(makeSafeLink(game.source, "Post"));
+    row.append(title, source, makeNode("td", "", game.result));
+    return row;
+  }));
+}
+
 async function renderPosts() {
   const { posts = [] } = await readStore("posts");
   const list = $("posts");
@@ -333,6 +401,7 @@ async function renderWorkflowState() {
 }
 
 async function render() {
+  await renderLinkedReport();
   await renderAccess();
   await renderPosts();
   await renderCandidates();
@@ -417,6 +486,7 @@ async function exportPosts() {
     account: "@SteamGamesPC",
     scope: collectorState.scope || "all-history",
     collectorState,
+    linkedGames: linkedReport({ posts, candidates, steamCheckHistory, steamClaimHistory }),
     posts,
     candidates: exportedCandidates
   };
@@ -597,6 +667,7 @@ function exportPostsHandler() {
 }
 
 $("open-x").addEventListener("click", () => void openXProfile());
+$("linked-details").addEventListener("toggle", () => void renderLinkedReport());
 $("start-x").addEventListener("click", () => void startXCollection());
 $("stop-x").addEventListener("click", () => void stopXCollection());
 $("export-posts").addEventListener("click", exportPostsHandler);
@@ -615,6 +686,7 @@ $("claim-games").addEventListener("click", () => void claimSelected());
 
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes.posts || changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderLinkedReport();
   if (changes.posts) void renderPosts();
   if (changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderCandidates();
   if (changes.collectorState) void renderCollectorState();
