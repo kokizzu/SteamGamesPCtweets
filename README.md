@@ -13,6 +13,8 @@ Firefox temporary add-ons are removed when Firefox closes, so load the manifest 
 
 ## Collect @SteamGamesPC posts
 
+Version 0.1.2 scans standard articles and role-based cards together. It reads visible Steam URLs even when the game name after the app ID is truncated. Conflicting author or timestamp links disqualify a card. After updating, reload the temporary extension and refresh the profile tab before starting.
+
 1. Open the account’s profile timeline in the active tab and sign in if needed.
 2. Open the extension on the @SteamGamesPC profile and click **Start scan and auto-add**. No starting post ID is needed; the scan begins with the newest posts on the profile.
 3. The collector reads visible top-level posts and verifies exact authorship from X's `@SteamGamesPC` author metadata or a canonical `x.com/SteamGamesPC/status/<id>` link; a timestamp element is not required. It extracts Steam app links, excludes other accounts and reposts, and keeps scrolling until X stops loading older posts (eight repeated scans with the same oldest post). The popup shows the latest visible-card, direct account-status-link, and author-match counts while scanning, including if you stop it. Collected posts are deduplicated by status ID. You can stop it any time.

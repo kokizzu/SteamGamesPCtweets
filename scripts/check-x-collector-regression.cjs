@@ -60,6 +60,8 @@ class MockElement {
       if (selector === 'a[href*="/status/"]') return node.tagName === "A" && node.href.includes("/status/");
       if (selector === 'article[data-testid="tweet"]') return node.tagName === "ARTICLE" && node.testId === "tweet";
       if (selector === "article") return node.tagName === "ARTICLE";
+      if (selector === '[role="article"]') return node.attrs.role === "article";
+      if (selector === '[data-testid="tweet"]') return node.testId === "tweet";
       if (selector === '[data-testid="User-Name"]') return node.testId === "User-Name";
       if (selector === '[data-testid="tweetText"]') return node.testId === "tweetText";
       if (selector === '[data-testid="socialContext"]') return node.testId === "socialContext";
@@ -141,14 +143,21 @@ async function main() {
   const screenshotAppIds = ["3411800", "4146300", "3344910", "5166830"];
   const newer = makePost({
     id: "2131400000000000000",
-    apps: screenshotAppIds,
+    apps: [],
     articleTestId: "",
-    postText: "🎾 DEC 16 NEW FREE GAMES ON STEAM 🎾 GOC–GODS OF CRICKET · Biltur Simulator · Drainage · Deadstate Heroes"
+    postText: "🎾 DEC 16 NEW FREE GAMES ON STEAM 🎾\n" +
+      screenshotAppIds.map(id => `store.steampowered.com/app/${id}/Ga…`).join("\n")
   });
+  newer.tagName = "DIV";
+  newer.attrs.role = "article";
+  const quote = new MockElement("div", { attrs: { role: "link" } });
+  quote.append(new MockElement("a", { href: "https://store.steampowered.com/app/9999999/" }));
+  newer.append(quote);
   const statusOnlyId = "2131399000000000000";
   const statusOnlyAppId = "6990001";
   const statusOnly = makeStatusOnlyPost({ id: statusOnlyId, appId: statusOnlyAppId });
   const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
+  wrongAccount.append(new MockElement("a", { href: "https://x.com/SteamGamesPC/status/2131284000000000000" }));
   wrongAccount.append(makeStatusOnlyPost({ id: "2131285000000000000", appId: "6990002" }));
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
   const page = new MockElement("main");
@@ -225,8 +234,10 @@ async function main() {
 
   const posts = stored.posts || [];
   const ids = Array.from(posts, (post) => String(post.id));
+  assert(!ids.includes("2131284000000000000"), "a reference cannot override another author's timestamp");
+  assert(ids.includes("2131400000000000000"), "role-based posts are scanned alongside ordinary articles");
   assert.deepEqual(ids, ["2131400000000000000", statusOnlyId, START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
-  assert.deepEqual(Array.from(posts[0].steamLinks), screenshotAppIds.map((appId) => `https://store.steampowered.com/app/${appId}/`), "the Dec 16 screenshot's four Steam links are extracted from a top-level article without the tweet test ID");
+  assert.deepEqual(Array.from(posts[0].steamLinks), screenshotAppIds.map((appId) => `https://store.steampowered.com/app/${appId}/`), "extract the four visible Dec 16 URLs without expanded attributes or quote links");
   assert.deepEqual(Array.from(posts[1].steamLinks), [`https://store.steampowered.com/app/${statusOnlyAppId}/`], "an exact account status link identifies a post even without X author or timestamp markup");
   assert.deepEqual(Array.from(posts[2].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");

@@ -12,19 +12,17 @@
     return path.toLowerCase().replace(/\/+$/, "") === `/${ACCOUNT.toLowerCase()}`;
   }
 
-  function isOwnTweetNode(node, article) {
-    const nearestArticle = node.closest("article");
-    if (!nearestArticle) return true;
-    if (nearestArticle === article) return true;
-    if (article.tagName === "ARTICLE" || !article.contains(nearestArticle)) return false;
+  function isCard(node) {
+    return node.tagName === "ARTICLE" || node.getAttribute("role") === "article" ||
+      node.getAttribute("data-testid") === "tweet";
+  }
 
-    let outermostArticle = nearestArticle;
-    let parentArticle = nearestArticle.parentElement?.closest("article") || null;
-    while (parentArticle && article.contains(parentArticle)) {
-      outermostArticle = parentArticle;
-      parentArticle = parentArticle.parentElement?.closest("article") || null;
+  function isOwnTweetNode(node, article) {
+    for (let parent = node.parentElement; parent && parent !== article; parent = parent.parentElement) {
+      if (isCard(parent) || parent.getAttribute("data-testid") === "quoteTweet" ||
+          (parent.tagName === "DIV" && parent.getAttribute("role") === "link")) return false;
     }
-    return outermostArticle === nearestArticle;
+    return true;
   }
 
   function ownTimeLink(article) {
@@ -39,7 +37,7 @@
   function accountStatusId(link) {
     try {
       const url = new URL(link.href, location.href);
-      if (url.hostname.toLowerCase() !== "x.com") return "";
+      if (url.origin !== "https://x.com") return "";
       const match = url.pathname.match(new RegExp(`^/${ACCOUNT}/status/(\\d+)(?:/|$)`, "i"));
       return match?.[1] || "";
     } catch {
@@ -47,85 +45,50 @@
     }
   }
 
-  function authoredByAccount(article) {
-    const links = ownTweetLinks(article);
-    const hasCanonicalStatusLink = links.some((link) => Boolean(accountStatusId(link)));
-    const userName = Array.from(article.querySelectorAll('[data-testid="User-Name"]'))
-      .find((node) => isOwnTweetNode(node, article));
-    const authorLinks = Array.from(userName?.querySelectorAll("a[href]") || []);
-    const accountLink = authorLinks
-      .some((link) => {
-        try {
-          const path = new URL(link.href, location.href).pathname.toLowerCase().replace(/\/+$/, "");
-          return path === `/${ACCOUNT.toLowerCase()}`;
-        } catch {
-          return false;
-        }
-      });
-    const exactHandle = userName && /@SteamGamesPC(?![a-z0-9_])/i.test(userName.innerText || "");
-    let ownStatusLink = false;
-    try {
-      const path = new URL(ownTimeLink(article)?.href || "", location.href).pathname;
-      ownStatusLink = new RegExp(`^/${ACCOUNT}/status/\\d+$`, "i").test(path);
-    } catch {
-      // The author selector and timestamp URL can both be absent on some X layouts.
-    }
-    if (!accountLink && !exactHandle && !ownStatusLink && !hasCanonicalStatusLink) return false;
+  function originalId(article, links) {
+    const context = Array.from(article.querySelectorAll('[data-testid="socialContext"]'))
+      .find(node => isOwnTweetNode(node, article));
+    if (/repost|retweeted/i.test(context?.innerText || "")) return "";
 
-    const socialContext = Array.from(article.querySelectorAll('[data-testid="socialContext"]'))
-      .find((node) => isOwnTweetNode(node, article));
-    if (socialContext && /repost|retweeted/i.test(socialContext.innerText || "")) return false;
-    return true;
+    const author = Array.from(article.querySelectorAll('[data-testid="User-Name"]'))
+      .find(node => isOwnTweetNode(node, article));
+    const profile = author?.querySelector("a[href]");
+    if (profile) {
+      const url = new URL(profile.href, location.href);
+      if (url.origin !== "https://x.com" || !accountPath(url.pathname)) return "";
+    } else if (author && !/@SteamGamesPC(?![a-z0-9_])/i.test(author.innerText || "")) return "";
+
+    const timestamp = ownTimeLink(article);
+    if (timestamp) {
+      const direct = accountStatusId(timestamp);
+      if (direct) return direct;
+      const url = new URL(timestamp.href, location.href);
+      return author && url.origin === "https://x.com"
+        ? url.pathname.match(/^\/i\/(?:web\/)?status\/(\d+)\/?$/)?.[1] || "" : "";
+    }
+    const ids = new Set(links.filter(link => !link.closest('[data-testid="tweetText"]'))
+      .map(accountStatusId).filter(Boolean));
+    return ids.size === 1 ? [...ids][0] : "";
   }
 
-  function statusIdFromArticle(article) {
-    const canonicalStatus = ownTweetLinks(article).map(accountStatusId).find(Boolean);
-    if (canonicalStatus) return canonicalStatus;
-    const timeLink = ownTimeLink(article);
-    if (timeLink) {
-      try {
-        const timePath = new URL(timeLink.href, location.href).pathname;
-        const timeMatch = timePath.match(/\/status\/(\d+)(?:\/|$)/i);
-        if (timeMatch) return timeMatch[1];
-      } catch {
-        // Fall through to the post links.
-      }
-    }
-    const links = [timeLink, ...ownTweetLinks(article).filter((link) => link.href.includes("/status/"))].filter(Boolean);
-    for (const link of links) {
-      try {
-        const url = new URL(link.href, location.href);
-        const match = url.pathname.match(/\/status\/(\d+)(?:\/|$)/i);
-        if (match) return match[1];
-      } catch {
-        // Ignore malformed links from the page.
-      }
-    }
-    return "";
-  }
-
-  function recordFromArticle(article, authorVerified = false) {
-    if (!authorVerified && !authoredByAccount(article)) return null;
-    const id = statusIdFromArticle(article);
-    if (!id) return null;
+  function recordFromArticle(article, id) {
 
     const textNode = Array.from(article.querySelectorAll('[data-testid="tweetText"]'))
       .find((node) => isOwnTweetNode(node, article)) ||
       Array.from(article.querySelectorAll("[lang]")).find((node) => isOwnTweetNode(node, article));
     const text = (textNode?.innerText || "").trim();
     const urls = new Set();
-    for (const link of ownTweetLinks(article)) {
-      const values = [
-        link.getAttribute("data-expanded-url"),
-        link.getAttribute("title"),
-        link.getAttribute("aria-label"),
-        link.innerText,
-        link.href
-      ].filter(Boolean);
-      for (const value of values) {
-        const match = String(value).match(/(?:https?:\/\/)?(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)(?:\/[^\s]*)?/i);
-        if (match) urls.add(`https://store.steampowered.com/app/${match[1]}/`);
+    function collect(value) {
+      const pattern = /(?:^|[\s(])(?:https?:\/\/)?(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)(?=\/|[?#\s]|$)/gi;
+      for (const match of String(value || "").matchAll(pattern)) {
+        urls.add(`https://store.steampowered.com/app/${match[1]}/`);
       }
+    }
+    collect(text);
+    for (const link of ownTweetLinks(article)) {
+      for (const attr of ["data-expanded-url", "title", "aria-label"]) collect(link.getAttribute(attr));
+      collect(link.innerText);
+      collect(link.href);
     }
     const time = ownTimeLink(article)?.querySelector("time") || Array.from(article.querySelectorAll("time"))
       .find((node) => isOwnTweetNode(node, article));
@@ -170,16 +133,20 @@
   }
 
   function visibleArticles() {
-    const articles = Array.from(document.querySelectorAll("article"));
-    if (articles.length) {
-      const topLevel = articles.filter((article) => !article.parentElement?.closest("article"));
-      if (topLevel.length) return topLevel;
-    }
-    const timelineCells = Array.from(document.querySelectorAll('[data-testid="cellInnerDiv"]'));
-    if (timelineCells.length) return timelineCells;
     const cards = new Set();
-    for (const node of document.querySelectorAll('[data-testid="tweet"]')) cards.add(node.closest("article") || node);
-    return [...cards];
+    for (const selector of ["article", '[role="article"]', '[data-testid="tweet"]']) {
+      for (const node of document.querySelectorAll(selector)) cards.add(node);
+    }
+    const topLevel = [...cards].filter(node => {
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (cards.has(parent)) return false;
+      }
+      return true;
+    });
+    for (const cell of document.querySelectorAll('[data-testid="cellInnerDiv"]')) {
+      if (!topLevel.some(card => cell.contains(card) || card.contains(cell))) topLevel.push(cell);
+    }
+    return topLevel;
   }
 
   const seenIds = new Set();
@@ -197,12 +164,13 @@
     let matchingAuthors = 0;
     let oldestSeenId = "";
     for (const article of articles) {
-      if (ownTweetLinks(article).some((link) => String(link.href || "").includes("/status/"))) statusLinkCards += 1;
-      canonicalStatusLinks += ownTweetLinks(article).filter((link) => Boolean(accountStatusId(link))).length;
-      const authorVerified = authoredByAccount(article);
-      if (authorVerified) matchingAuthors += 1;
-      const record = authorVerified ? recordFromArticle(article, true) : null;
-      if (!record) continue;
+      const links = ownTweetLinks(article);
+      if (links.some(link => String(link.href).includes("/status/"))) statusLinkCards += 1;
+      canonicalStatusLinks += links.filter(link => accountStatusId(link)).length;
+      const id = originalId(article, links);
+      if (!id) continue;
+      matchingAuthors += 1;
+      const record = recordFromArticle(article, id);
       seenIds.add(record.id);
       for (const link of record.steamLinks) seenSteamLinks.add(link);
       if (!oldestSeenId || compareIds(record.id, oldestSeenId) < 0) oldestSeenId = record.id;
@@ -323,7 +291,10 @@
   browser.runtime.onMessage.addListener((message) => {
     if (message?.type === "X_START") {
       if (running) return Promise.resolve({ ok: false, message: "Collection is already running." });
-      void run(Number(message.tabId || 0));
+      void run(Number(message.tabId || 0)).catch(error => {
+        running = false;
+        return writeState({ phase: "error", message: `Scan failed: ${error.message}` });
+      });
       return Promise.resolve({ ok: true });
     }
     if (message?.type === "X_STOP") {

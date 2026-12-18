@@ -253,7 +253,7 @@
         const urls = [...(post.steamLinks || []), post.text || ""];
         const found = new Set();
         for (const value of urls) {
-          const pattern = /(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)/ig;
+          const pattern = /(?:^|[\s(])(?:https?:\/\/)?(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)(?=\/|[?#\s]|$)/ig;
           let match;
           while ((match = pattern.exec(String(value)))) found.add(match[1]);
         }
