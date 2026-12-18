@@ -26,6 +26,8 @@ async function main() {
   let appDetailsCalls = 0;
   let claimCalls = 0;
   let libraryCalls = 0;
+  let countryMarkup = '<div data-config="{&quot;COUNTRY&quot;:&quot;ID&quot;}"></div>';
+  const detailsRequests = [];
   const starts = [];
   let now = Date.now();
   const initialTime = now;
@@ -61,13 +63,14 @@ async function main() {
     starts.push(now);
     const url = String(input);
     if (url === `${STORE}/?l=english`) {
-      return response({ text: 'var g_sessionID = "fixture-session"; var g_AccountID = 76561197960265728; var g_strCountryCode = "US";' });
+      return response({ text: 'var g_sessionID = "fixture-session"; var g_AccountID = 76561197960265728;' + countryMarkup });
     }
     if (url === `${STORE}/dynamicstore/userdata/`) {
       libraryCalls += 1;
       return response({ json: { rgOwnedApps: owned ? [APP_ID] : [], rgOwnedPackages: [] } });
     }
     if (url.startsWith(`${STORE}/api/appdetails/`)) {
+      detailsRequests.push({ country: new URL(url).searchParams.get("cc"), credentials: init.credentials });
       if (url.includes("5001")) return response({ json: {
         5001: { success: true, data: { name: "Paid", type: "game", packages: [], package_groups: [] } }
       } });
@@ -113,6 +116,8 @@ async function main() {
   state.posts[0].steamLinks.push(`${STORE}/app/5001/`);
   const later = listener({ ...live, appIds: ["5001", APP_ID] }, sender);
   const first = await firstBatch;
+  assert.equal(first.ok, true, first.message);
+  assert.equal(detailsRequests[0].country, "ID");
   await duplicate;
   assert.equal((await later).checked, 1);
   assert.equal(state.steamCheckHistory["5001"].length, 1);
@@ -139,6 +144,14 @@ async function main() {
   assert.equal(claimHistory.length, 1, "the successful claim attempt remains in history");
   assert.equal(claimHistory[0].accepted, true, "claim history records Steam's acceptance");
   assert.equal(state.candidates[0].owned, true, "the saved candidate shows verified ownership");
+  countryMarkup = "";
+  const missing = await listener({ ...live, scanId: "missing-country" }, sender);
+  assert.equal(missing.checked, 1, "missing country must not block ownership checks");
+  assert.equal(missing.owned, 1);
+  assert.deepEqual(detailsRequests.at(-1), { country: null, credentials: "include" });
+  assert.equal(claimCalls, 1, "no duplicate claim when country is missing");
+  countryMarkup = 'var g_strCountryCode = "US";';
+  assert.equal((await context.SteamGamesSteam.readSteamSession()).country, "US");
   assert.equal(starts[0], initialTime, "first Steam request starts immediately");
   assert(starts.slice(1).every((start, i) => start - starts[i] >= 5000), "space every Steam request by five seconds");
   await Promise.all([context.SteamGamesSteam.readOwnedLibrary(), context.SteamGamesSteam.readSteamSession()]);

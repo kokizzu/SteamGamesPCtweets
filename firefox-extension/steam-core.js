@@ -38,13 +38,13 @@
     const sessionId = html.match(/g_sessionID\s*=\s*["']([^"']+)["']/)?.[1] || "";
     const accountId = html.match(/g_AccountID\s*=\s*["']?(\d+)/)?.[1] ||
       html.match(/data-userinfo=["'][^"']*"?accountid["']?\s*:\s*["']?(\d+)/i)?.[1] || "";
-    const country = html.match(/g_strCountryCode\s*=\s*["']([A-Z]{2})["']/)?.[1] ||
-      html.match(/"country_code"\s*:\s*"([A-Z]{2})"/i)?.[1] ||
-      html.match(/["']?COUNTRY["']?\s*:\s*["']([A-Z]{2})["']/)?.[1] || "";
+    const config = html.replace(/&(?:quot|#0*34|#x0*22);/gi, '"');
+    const country = (config.match(/g_strCountryCode\s*=\s*["']([A-Z]{2})["']/i)?.[1] ||
+      config.match(/\bCOUNTRY\b["']?\s*:\s*["']([A-Z]{2})["']/i)?.[1] ||
+      config.match(/"country_code"\s*:\s*"([A-Z]{2})"/i)?.[1] || "").toUpperCase();
     if (!sessionId || !accountId || accountId === "0") {
       throw new Error("Steam is not signed in on this Firefox profile. Sign in at store.steampowered.com, then retry.");
     }
-    if (!country) throw new Error("Steam did not expose your store country; no claim was attempted.");
     return { sessionId, country, accountId };
   }
 
@@ -96,9 +96,9 @@
   async function fetchAppDetails(appId, country) {
     const url = new URL(`${STORE}/api/appdetails/`);
     url.searchParams.set("appids", String(appId));
-    url.searchParams.set("cc", country);
+    if (country) url.searchParams.set("cc", country);
     url.searchParams.set("l", "english");
-    const response = await steamFetch(url, { credentials: "omit", cache: "no-store" });
+    const response = await steamFetch(url, { credentials: country ? "omit" : "include", cache: "no-store" });
     if (!response.ok) throw new Error(`Steam Store details failed for ${appId} (${response.status}).`);
     const payload = await response.json();
     const result = payload?.[String(appId)];
@@ -108,6 +108,11 @@
 
   async function getAppMetadata(appId, country, forceRefresh = false) {
     const key = String(appId);
+    // An implicit region can differ across sessions. Never share its offers via the country cache.
+    if (!country) {
+      const metadata = await fetchAppDetails(key, "");
+      return { ...metadata, checkedAt: Date.now(), cacheHit: false };
+    }
     const cacheKey = `steamMetadata:${country}:${key}`;
     const state = await browser.storage.local.get(cacheKey);
     const cached = state[cacheKey];
@@ -257,6 +262,9 @@
     try {
       await setWorkflow({ phase: "processing", message: "Checking Steam ownership and cached Store details…", checked: 0, claimed: 0 });
       const session = await readSteamSession();
+      await setWorkflow({ phase: "processing", message: session.country
+        ? `Checking your Steam library (store country ${session.country})…`
+        : "Checking your Steam library using the signed-in Store region…", checked: 0, claimed: 0 });
       if (scan?.accountId && scan.accountId !== session.accountId) throw new Error("Steam account changed. Restart the scan.");
       const library = scan?.library || await readOwnedLibrary();
       if (scan) Object.assign(scan, { accountId: session.accountId, library });
