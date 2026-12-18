@@ -211,7 +211,7 @@ async function main() {
   assert.equal(claimCalls, 1);
   const savedIds = Array.from({ length: 142 }, (_, index) => String(8000 + index));
   state.posts[0].steamLinks = savedIds.map(id => `${STORE}/app/${id}/`);
-  for (const id of savedIds.slice(0, 57)) state.steamCheckHistory[id] = [{ owned: false, claimable: false }];
+  for (const id of savedIds.slice(0, 57)) state.steamCheckHistory[id] = [{ owned: false, claimable: false, eligibilityVersion: 2 }];
   const startDetails = detailsRequests.length;
   restart();
   throttle = true;

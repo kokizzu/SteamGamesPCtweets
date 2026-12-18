@@ -20,6 +20,7 @@
     }
   }
   const HISTORY_LIMIT = 50;
+  const ELIGIBILITY_VERSION = 2;
   let workflowRunning = false;
   const STEAM_INTERVAL_MS = 5000;
 
@@ -96,9 +97,9 @@
     const unique = new Map();
     for (const sub of subscriptions) {
       const packageId = String(sub.packageid || "");
-      const price = Number(sub.price_in_cents_with_discount ?? sub.price_in_cents);
+      const price = sub.price_in_cents_with_discount ?? sub.price_in_cents;
       const freeLicense = sub.is_free_license === true || sub.is_free_license === 1 || sub.is_free_license === "1";
-      if (/^\d+$/.test(packageId) && Number(packageId) > 0 && freeLicense && price === 0) {
+      if (/^\d+$/.test(packageId) && Number(packageId) > 0 && freeLicense && (price === 0 || price === "0")) {
         unique.set(packageId, { packageId, label: String(sub.option_text || sub.name || "Free license") });
       }
     }
@@ -114,6 +115,47 @@
       packageIds: Array.isArray(data.packages) ? data.packages.map(String).filter((id) => /^\d+$/.test(id)) : [],
       eligiblePackages: eligibleFreePackages(data)
     };
+  }
+
+  function storePackages(appId, html) {
+    if (!/^\d{4,12}$/.test(appId)) return [];
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const section = "game_area_purchase_section_free_" + appId;
+    const blocks = doc.querySelectorAll('#game_area_purchase .game_area_purchase_game[aria-labelledby="' + section + '"]');
+    if (blocks.length !== 1) return [];
+    const block = blocks[0];
+    if (!block.querySelector("#" + section) || /free weekend|limited time|trial|play for free until/i.test(block.textContent)) return [];
+    const actions = block.querySelectorAll(".game_purchase_action");
+    if (actions.length !== 1) return [];
+    const prices = actions[0].querySelectorAll(".game_purchase_price");
+    if (prices.length !== 1 || !/^free(?:\s+to\s+play)?$/i.test(prices[0].textContent.trim())) return [];
+    const buttons = [...actions[0].querySelectorAll("a,button")].filter(node =>
+      /^add to library$/i.test(node.textContent.trim().replace(/\s+/g, " ")));
+    if (buttons.length !== 1 || buttons[0].closest('[hidden],[disabled],[aria-disabled="true"]')) return [];
+    const button = buttons[0];
+    // Read only a literal single package ID. Never execute script from Store HTML.
+    const call = button.getAttribute("onclick") || button.getAttribute("href") || "";
+    const match = call.trim().match(/^(?:javascript:\s*)?(?:return\s+)?AddFreeLicense\(\s*(['"]?)([1-9]\d{0,11})\1\s*(?:,\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'))?\s*\)\s*;?\s*(?:return false;?)?$/i);
+    if (!match) return [];
+    return [{ packageId: match[2], label: "Free to Play · Add to Library", source: "store-page" }];
+  }
+
+  async function readStorePackages(appId, accountId) {
+    const response = await steamFetch(STORE + "/app/" + appId + "/?l=english", {
+      credentials: "include", cache: "no-store"
+    });
+    if (!response.ok) throw new Error("Steam Store page unavailable (" + response.status + ").");
+    const url = new URL(response.url);
+    if (url.origin !== STORE || !url.pathname.startsWith("/app/" + appId + "/")) {
+      throw new Error("Steam redirected the game page. Check sign-in or age settings.");
+    }
+    const html = await response.text();
+    const pageAccount = html.match(/g_AccountID\s*=\s*["']?(\d+)/)?.[1];
+    if (pageAccount && pageAccount !== accountId) {
+      throw new Error("Steam Store account changed or signed out. Sign in again and resume.");
+    }
+    if (!html.includes("game_area_purchase")) throw new Error("Steam purchase section unavailable.");
+    return storePackages(appId, html);
   }
 
   async function fetchAppDetails(appId, country) {
@@ -187,6 +229,8 @@
     const history = state[CHECK_HISTORY_KEY] || {};
     const entries = Array.isArray(history[appId]) ? history[appId] : [];
     entries.push({
+      eligibilityVersion: ELIGIBILITY_VERSION,
+      storePageChecked: Boolean(result.storePageChecked),
       checkedAt: result.libraryCheckedAt || new Date().toISOString(),
       owned: typeof result.owned === "boolean" ? result.owned : null,
       claimable: Boolean(result.claimable),
@@ -203,8 +247,16 @@
 
   async function inspectCandidate(candidate, context, forceRefresh = false) {
     let metadata;
+    let storePageChecked = false;
     try {
       metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh);
+      if (metadata.type === "game" && metadata.isFree && !metadata.comingSoon &&
+          !metadata.eligiblePackages.length && !appIsOwned(candidate.appId, metadata, context.library)) {
+        const packages = await readStorePackages(candidate.appId, context.accountId);
+        storePageChecked = true;
+        metadata.eligiblePackages = packages;
+        metadata.packageIds = [...new Set([...metadata.packageIds, ...packages.map(pkg => pkg.packageId)])];
+      }
     } catch (error) {
       if (error.phase) throw error;
       const failed = {
@@ -227,13 +279,14 @@
     else if (!isGame) message = `Store type is ${metadata.type}; only games are auto-claimed.`;
     else if (singleFreePackage) message = `Free license verified: ${metadata.eligiblePackages[0].label}.`;
     else if (metadata.eligiblePackages.length > 1) message = "Multiple zero-cost licenses found; skipped to avoid choosing the wrong package.";
-    else if (metadata.isFree) message = "Free to Play, but Steam has no verified zero-cost license package for automatic claiming.";
+    else if (metadata.isFree) message = "Free to Play, but no unambiguous free Add to Library action was found on the Store page.";
     else message = "No verified zero-cost free-license package is available.";
     const result = {
       ...candidate,
       title: metadata.title || candidate.title || `Steam app ${candidate.appId}`,
       type: metadata.type,
       isFree: metadata.isFree,
+      storePageChecked,
       packageIds: metadata.packageIds,
       owned,
       claimable: !owned && !metadata.comingSoon && isGame && singleFreePackage,
@@ -287,6 +340,7 @@
     }
     const done = new Set();
     const verify = new Set();
+    const recheck = new Set();
     stats.alreadyOwned = stats.skipped = stats.verified = stats.pending = 0;
     for (const id of scan.seen) {
       const check = history[id]?.at(-1);
@@ -296,12 +350,19 @@
           stats.pending++;
           verify.add(id);
         }
-      } else if (check?.owned === true) stats.alreadyOwned++;
-      else if (check?.owned === false && !check.claimable) stats.skipped++;
+      } else if (check?.owned === true || candidates.get(id)?.owned === true) stats.alreadyOwned++;
+      else if (check?.owned === false && !check.claimable) {
+        if ((check.eligibilityVersion || 1) < ELIGIBILITY_VERSION) {
+          recheck.add(id);
+          continue;
+        }
+        stats.skipped++;
+      }
       else continue;
       done.add(id);
     }
     stats.checked = done.size;
+    scan.recheck = recheck;
     return { remaining: ids.filter(id => !done.has(id)), verify };
   }
 
@@ -315,7 +376,7 @@
     const stats = scan?.stats || {
       checked: 0, errors: 0, cached: 0, alreadyOwned: 0, skipped: 0,
       eligible: 0, suppressed: 0, attempted: 0, accepted: 0, failed: 0,
-      verified: 0, pending: 0, queued: 0
+      verified: 0, pending: 0, queued: 0, rechecked: 0, pages: 0, pageOffers: 0
     };
     if (scan) scan.stats = stats;
     stats.stage = "Steam sign-in";
@@ -412,6 +473,8 @@
         /^\d{4,12}$/.test(String(candidate.appId || "")) &&
         sourceIsAccountPost(candidate) && sourceIsInScope(candidate, targetId) && (!only || only.has(String(candidate.appId)))
       );
+      if (scan?.recheck.size) candidatesToProcess.sort((a, b) =>
+        Number(scan.recheck.has(b.appId)) - Number(scan.recheck.has(a.appId)));
       if (!scan) stats.queued = candidatesToProcess.length;
       await browser.storage.local.set({ candidates: allCandidates });
       let checked = 0;
@@ -426,7 +489,11 @@
         await setWorkflow({ phase: "processing", message: `Checking app ${candidate.appId}…` });
         let checkedCandidate;
         try {
-          checkedCandidate = await inspectCandidate(candidate, { ...session, library });
+          const retrySkip = scan?.recheck.has(String(candidate.appId)) || false;
+          checkedCandidate = await inspectCandidate(candidate, { ...session, library }, retrySkip);
+          if (retrySkip) stats.rechecked++;
+          if (checkedCandidate.storePageChecked) stats.pages++;
+          if (checkedCandidate.eligiblePackages.some(pkg => pkg.source === "store-page")) stats.pageOffers++;
         } catch (error) {
           if (error.phase) throw error;
           checkedCandidate = { ...candidate, owned: null, claimable: false, eligiblePackages: [], message: error.message, libraryCheckedAt: new Date().toISOString() };
@@ -558,6 +625,7 @@
   }
 
   globalThis.SteamGamesSteam = {
+    storePackages,
     steamFetch,
     readSteamSession,
     readOwnedLibrary,

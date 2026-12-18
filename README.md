@@ -57,3 +57,11 @@ Saved posts supply the queue. Firefox stores the latest 50 check and claim recor
 ## Validation
 
 Run `make verify-firefox-extension` to validate manifest permissions and JavaScript syntax, exercise the no-ID collector through `X_START` with representative timeline posts (including cards with no author or timestamp markup), and simulate automatic Steam claiming, library verification, cache reuse, and history retention. After reloading the temporary add-on, the popup shows its extension version so you can confirm Firefox loaded the updated build. Live X and Steam behavior still needs a Firefox run with the signed-in sessions.
+
+## Rechecking older results in 0.1.8
+
+Reload the extension in Firefox and choose **Resume saved Steam queue**. This checks previously ineligible games once with fresh metadata before unfinished games. Owned games keep their progress. Accepted and unresolved claims keep their verification history. Pause and cooldown still apply.
+
+For released free games missing a verified package in the API, the extension checks the signed-in English Store page. It requires a matching free section, a free price and one explicit **Add to Library** action with a single package ID. Play-only games remain skipped. The popup counts rechecks, pages inspected and free actions found for the current run.
+
+Run `make verify-store-pages` with jsdom available to Node via NODE_PATH. Set EXPORT_FILE to replay saved results using simulated Steam responses without changing Firefox data.
