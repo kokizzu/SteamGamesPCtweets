@@ -13,8 +13,18 @@
   }
 
   function isOwnTweetNode(node, article) {
-    const nearestTweet = node.closest('article[data-testid="tweet"]') || node.closest("article");
-    return !nearestTweet || nearestTweet === article;
+    const nearestArticle = node.closest("article");
+    if (!nearestArticle) return true;
+    if (nearestArticle === article) return true;
+    if (article.tagName === "ARTICLE" || !article.contains(nearestArticle)) return false;
+
+    let outermostArticle = nearestArticle;
+    let parentArticle = nearestArticle.parentElement?.closest("article") || null;
+    while (parentArticle && article.contains(parentArticle)) {
+      outermostArticle = parentArticle;
+      parentArticle = parentArticle.parentElement?.closest("article") || null;
+    }
+    return outermostArticle === nearestArticle;
   }
 
   function ownTimeLink(article) {
@@ -26,7 +36,20 @@
     return Array.from(article.querySelectorAll("a[href]")).filter((link) => isOwnTweetNode(link, article));
   }
 
+  function accountStatusId(link) {
+    try {
+      const url = new URL(link.href, location.href);
+      if (url.hostname.toLowerCase() !== "x.com") return "";
+      const match = url.pathname.match(new RegExp(`^/${ACCOUNT}/status/(\\d+)(?:/|$)`, "i"));
+      return match?.[1] || "";
+    } catch {
+      return "";
+    }
+  }
+
   function authoredByAccount(article) {
+    const links = ownTweetLinks(article);
+    const hasCanonicalStatusLink = links.some((link) => Boolean(accountStatusId(link)));
     const userName = Array.from(article.querySelectorAll('[data-testid="User-Name"]'))
       .find((node) => isOwnTweetNode(node, article));
     const authorLinks = Array.from(userName?.querySelectorAll("a[href]") || []);
@@ -47,7 +70,7 @@
     } catch {
       // The author selector and timestamp URL can both be absent on some X layouts.
     }
-    if (!accountLink && !exactHandle && !ownStatusLink) return false;
+    if (!accountLink && !exactHandle && !ownStatusLink && !hasCanonicalStatusLink) return false;
 
     const socialContext = Array.from(article.querySelectorAll('[data-testid="socialContext"]'))
       .find((node) => isOwnTweetNode(node, article));
@@ -56,6 +79,8 @@
   }
 
   function statusIdFromArticle(article) {
+    const canonicalStatus = ownTweetLinks(article).map(accountStatusId).find(Boolean);
+    if (canonicalStatus) return canonicalStatus;
     const timeLink = ownTimeLink(article);
     if (timeLink) {
       try {
@@ -168,10 +193,12 @@
     const records = [];
     const articles = visibleArticles();
     let statusLinkCards = 0;
+    let canonicalStatusLinks = 0;
     let matchingAuthors = 0;
     let oldestSeenId = "";
     for (const article of articles) {
       if (ownTweetLinks(article).some((link) => String(link.href || "").includes("/status/"))) statusLinkCards += 1;
+      canonicalStatusLinks += ownTweetLinks(article).filter((link) => Boolean(accountStatusId(link))).length;
       const authorVerified = authoredByAccount(article);
       if (authorVerified) matchingAuthors += 1;
       const record = authorVerified ? recordFromArticle(article, true) : null;
@@ -186,6 +213,7 @@
       oldestSeenId,
       visibleCards: articles.length,
       statusLinkCards,
+      canonicalStatusLinks,
       matchingAuthors,
       visibleAccountPosts: seenIds.size,
       visibleSteamLinks: seenSteamLinks.size
@@ -239,6 +267,7 @@
         oldestSeenId,
         visibleCards: result.visibleCards,
         statusLinkCards: result.statusLinkCards,
+        canonicalStatusLinks: result.canonicalStatusLinks,
         matchingAuthors: result.matchingAuthors,
         visibleAccountPosts: result.visibleAccountPosts,
         visibleSteamLinks: result.visibleSteamLinks,
@@ -263,7 +292,7 @@
       else unchangedScrollPages = 0;
       if (seenIds.size === 0 && unchangedScrollPages >= 8) {
         running = false;
-        await writeState({ phase: "error", message: `No original account posts were recognized after ${scrolls + 1} scrolls (${result.visibleCards} cards, ${result.statusLinkCards} status-link cards, ${result.matchingAuthors} matching original authors, ${result.visibleSteamLinks} Steam links); the page stopped moving. Check the active profile and retry.`, scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleCards: result.visibleCards, statusLinkCards: result.statusLinkCards, matchingAuthors: result.matchingAuthors, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
+        await writeState({ phase: "error", message: `No original account posts were recognized after ${scrolls + 1} scrolls (${result.visibleCards} cards, ${result.statusLinkCards} status-link cards, ${result.canonicalStatusLinks} canonical @SteamGamesPC status links, ${result.matchingAuthors} matching original authors, ${result.visibleSteamLinks} Steam links); the page stopped moving. Check the active profile and retry.`, scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleCards: result.visibleCards, statusLinkCards: result.statusLinkCards, canonicalStatusLinks: result.canonicalStatusLinks, matchingAuthors: result.matchingAuthors, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
         return;
       }
     }

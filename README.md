@@ -15,7 +15,7 @@ Firefox temporary add-ons are removed when Firefox closes, so load the manifest 
 
 1. Open the account’s profile timeline in the active tab and sign in if needed.
 2. Open the extension on the @SteamGamesPC profile and click **Start scan and auto-add**. No starting post ID is needed; the scan begins with the newest posts on the profile.
-3. The collector reads visible top-level posts, checks the exact account author, extracts the status ID from its timestamp link, and records Steam app links. It keeps original @SteamGamesPC posts, excludes other accounts and reposts, and keeps scrolling until X stops loading older posts (eight repeated scans with the same oldest post). If no posts are recognized, it reports the visible card, status-link, and author-match counts after the page stops moving. Collected posts are deduplicated by status ID. You can stop it any time.
+3. The collector reads visible top-level posts and verifies exact authorship from X's `@SteamGamesPC` author metadata or a canonical `x.com/SteamGamesPC/status/<id>` link; a timestamp element is not required. It extracts Steam app links, excludes other accounts and reposts, and keeps scrolling until X stops loading older posts (eight repeated scans with the same oldest post). The popup shows the latest visible-card, direct account-status-link, and author-match counts while scanning, including if you stop it. Collected posts are deduplicated by status ID. You can stop it any time.
 4. When scrolling ends, the background worker checks the Steam library and automatically claims candidates only when the app is a released game with exactly one Store package explicitly marked as a zero-cost free license. The extension rechecks the library once after Steam accepts any claims.
 5. Review matching posts in the popup and use **Export collected posts** to save a local JSON file.
 
@@ -40,4 +40,4 @@ The extension persists a per-app, per-country Store metadata cache in Firefox st
 
 ## Validation
 
-Run `make verify-firefox-extension` to validate manifest permissions and JavaScript syntax, exercise the no-ID collector through `X_START` with representative timeline posts, and simulate automatic Steam claiming, library verification, cache reuse, and history retention. Live X and Steam behavior still needs a Firefox run with the signed-in sessions.
+Run `make verify-firefox-extension` to validate manifest permissions and JavaScript syntax, exercise the no-ID collector through `X_START` with representative timeline posts (including cards with no author or timestamp markup), and simulate automatic Steam claiming, library verification, cache reuse, and history retention. After reloading the temporary add-on, the popup shows its extension version so you can confirm Firefox loaded the updated build. Live X and Steam behavior still needs a Firefox run with the signed-in sessions.

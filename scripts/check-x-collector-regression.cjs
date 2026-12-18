@@ -27,6 +27,15 @@ class MockElement {
     }
   }
 
+  contains(node) {
+    let current = node;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
   getAttribute(name) {
     if (name === "data-testid") return this.testId || null;
     if (name === "href") return this.href || null;
@@ -106,6 +115,20 @@ function makePost({ id, handle = "SteamGamesPC", apps = [], quotedApps = [], rep
   return article;
 }
 
+function makeStatusOnlyPost({ id, appId }) {
+  const article = new MockElement("article");
+  article.append(
+    new MockElement("a", { href: `https://x.com/SteamGamesPC/status/${id}` }),
+    new MockElement("div", { attrs: { lang: "en" }, text: `Free Steam game ${id}` }),
+    new MockElement("a", {
+      href: "https://t.co/steam-link",
+      attrs: { "data-expanded-url": `https://store.steampowered.com/app/${appId}/sparse-layout-game/` },
+      text: "Steam Store"
+    })
+  );
+  return article;
+}
+
 function descendants(root, selector) {
   return root.querySelectorAll(selector);
 }
@@ -122,10 +145,14 @@ async function main() {
     articleTestId: "",
     postText: "🎾 DEC 16 NEW FREE GAMES ON STEAM 🎾 GOC–GODS OF CRICKET · Biltur Simulator · Drainage · Deadstate Heroes"
   });
+  const statusOnlyId = "2131399000000000000";
+  const statusOnlyAppId = "6990001";
+  const statusOnly = makeStatusOnlyPost({ id: statusOnlyId, appId: statusOnlyAppId });
   const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
+  wrongAccount.append(makeStatusOnlyPost({ id: "2131285000000000000", appId: "6990002" }));
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
   const page = new MockElement("main");
-  page.append(newer, wrongAccount, sample, repost);
+  page.append(newer, statusOnly, wrongAccount, sample, repost);
   const scroller = { scrollTop: 900, scrollHeight: 100 };
   let scrollToTopCalls = 0;
   let scrollByCalls = 0;
@@ -198,24 +225,28 @@ async function main() {
 
   const posts = stored.posts || [];
   const ids = Array.from(posts, (post) => String(post.id));
-  assert.deepEqual(ids, ["2131400000000000000", START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
+  assert.deepEqual(ids, ["2131400000000000000", statusOnlyId, START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
   assert.deepEqual(Array.from(posts[0].steamLinks), screenshotAppIds.map((appId) => `https://store.steampowered.com/app/${appId}/`), "the Dec 16 screenshot's four Steam links are extracted from a top-level article without the tweet test ID");
-  assert.deepEqual(Array.from(posts[1].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
+  assert.deepEqual(Array.from(posts[1].steamLinks), [`https://store.steampowered.com/app/${statusOnlyAppId}/`], "an exact account status link identifies a post even without X author or timestamp markup");
+  assert.deepEqual(Array.from(posts[2].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
   assert.equal(stored.collectorState.scope, "all-history", "the collector scans without a user-supplied starting ID");
+  assert(stored.collectorState.visibleCards > 0, "the scan retains visible-card diagnostics for the popup");
+  assert(stored.collectorState.canonicalStatusLinks > 0, "the scan retains canonical account-link diagnostics for the popup");
+  assert(stored.collectorState.matchingAuthors > 0, "the scan retains author-match diagnostics for the popup");
   assert.equal(scrollToTopCalls, 1, "the collector starts at the newest end of the profile timeline");
   assert(scrollByCalls > 180, "the collector continues scrolling beyond the old 180-scroll limit");
-  assert.equal(stored.collectorState.count, 3 + extraOlderPosts.length, "the saved count includes all dynamically loaded original posts");
+  assert.equal(stored.collectorState.count, 4 + extraOlderPosts.length, "the saved count includes all dynamically loaded original posts");
   assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
 
   page.children = [];
   await listeners[0]({ type: "X_START", tabId: 7 });
   const emptyState = await emptyRunDone;
   assert.equal(emptyState.phase, "error", "an empty profile scan reports an actionable error");
-  assert.match(emptyState.message, /0 cards, 0 status-link cards, 0 matching original authors, 0 Steam links\); the page stopped moving/, "the empty-state error reports parser counts after scrolling stalls");
+  assert.match(emptyState.message, /0 cards, 0 status-link cards, 0 canonical @SteamGamesPC status links, 0 matching original authors, 0 Steam links\); the page stopped moving/, "the empty-state error reports parser counts after scrolling stalls");
   assert.equal(emptyState.scrolls, 9, "an empty feed is stopped by eight actual no-movement scans, not an arbitrary ten-scan cap");
 
-  console.log("X collector regression passed: screenshot link extraction, diagnostics, no-ID scrolling beyond 180 loads, and exact-account filtering.");
+  console.log("X collector regression passed: screenshot links, status-only authorship, diagnostics, no-ID scrolling beyond 180 loads, and exact-account filtering.");
 }
 
 main().catch((error) => {

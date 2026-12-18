@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SteamGamesPCtweets library helper",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Collects original posts from @SteamGamesPC and checks Steam free licenses in your browser.",
   "permissions": [
     "activeTab",

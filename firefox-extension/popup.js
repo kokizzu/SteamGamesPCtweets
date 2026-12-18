@@ -13,6 +13,7 @@ const SEED_CANDIDATES = [
 ];
 
 const $ = (id) => document.getElementById(id);
+$('extension-version').textContent = `v${browser.runtime.getManifest().version}`;
 const xStatus = $("x-status");
 const steamStatus = $("steam-status");
 let searchMatches = [];
@@ -304,7 +305,10 @@ async function renderCollectorState() {
   const detail = collectorState.scrolls
     ? ` · ${collectorState.scrolls} scrolls · ${collectorState.visibleAccountPosts || 0} account posts seen · ${collectorState.visibleSteamLinks || 0} Steam links · ${collectorState.count || 0} saved`
     : "";
-  setText(xStatus, `${collectorState.message || collectorState.phase}${detail}`);
+  const scanDetails = Number.isFinite(collectorState.visibleCards)
+    ? ` · ${collectorState.visibleCards} visible cards · ${collectorState.canonicalStatusLinks || 0} direct @SteamGamesPC links · ${collectorState.matchingAuthors || 0} author matches`
+    : "";
+  setText(xStatus, `${collectorState.message || collectorState.phase}${detail}${scanDetails}`);
   $("stop-x").disabled = collectorState.phase !== "running";
   if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !(collectorState.visibleAccountPosts > 0)))) {
     const { workflowState = {} } = await readStore("workflowState");
