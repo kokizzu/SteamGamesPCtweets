@@ -27,6 +27,7 @@ body {
 }
 
 header { margin: 0 0 14px; }
+.app-icon { float: left; margin-right: 10px; }
 h1, h2, p { margin-top: 0; }
 h1 { margin-bottom: 6px; font-size: 20px; line-height: 1.2; }
 h2 { margin-bottom: 0; font-size: 15px; }

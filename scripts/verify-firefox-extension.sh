@@ -17,6 +17,10 @@ test -f "scripts/check-steam-history-regression.cjs"
 
 jq -e '
   .manifest_version == 3
+  and (.icons["48"] == "icon.svg")
+  and (.icons["96"] == "icon.svg")
+  and (.action.default_icon["16"] == "icon.svg")
+  and (.action.default_icon["32"] == "icon.svg")
   and (.permissions | index("storage") != null)
   and (.permissions | index("scripting") != null)
   and (.optional_host_permissions | index("https://x.com/*") != null)
@@ -25,6 +29,8 @@ jq -e '
   and (.background.scripts | index("background.js") != null)
   and .action.default_popup == "popup.html"
 ' "$extension_dir/manifest.json" >/dev/null
+test -s "$extension_dir/icon.svg"
+grep -q 'src="icon.svg"' "$extension_dir/popup.html"
 
 node --check "$extension_dir/popup.js"
 node --check "$extension_dir/x-collector.js"

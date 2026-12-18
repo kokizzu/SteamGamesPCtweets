@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <path id="bubble" d="M64 2a61 61 0 1 1-24 117L9 126l8-24A61 61 0 0 1 64 2Z"/>
+    <clipPath id="edge"><use xlink:href="#bubble"/></clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.22" y2="1">
+      <stop stop-color="#53ceff"/>
+      <stop offset=".55" stop-color="#1da1f2"/>
+      <stop offset="1" stop-color="#0874da"/>
+    </linearGradient>
+  </defs>
+  <use xlink:href="#bubble" fill="url(#sky)"/>
+  <g fill="#fff">
+    <path d="M28.8 75.3 62.1 29.2 101.4 65.7 57.9 102.3Z"/>
+    <circle cx="84" cy="45" r="27"/>
+    <circle cx="45" cy="87" r="20"/>
+  </g>
+  <circle cx="84" cy="45" r="16" fill="#128de6"/>
+  <circle cx="45" cy="87" r="13" fill="#117fdd"/>
+  <path clip-path="url(#edge)" d="m3 69 42 18" fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round"/>
+</svg>

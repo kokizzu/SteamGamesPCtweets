@@ -1,7 +1,11 @@
 {
   "manifest_version": 3,
   "name": "SteamGamesPCtweets library helper",
-  "version": "0.1.8",
+  "version": "0.1.9",
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
   "description": "Collects original posts from @SteamGamesPC and checks Steam free licenses in your browser.",
   "permissions": [
     "activeTab",
@@ -21,6 +25,10 @@
     ]
   },
   "action": {
+    "default_icon": {
+      "16": "icon.svg",
+      "32": "icon.svg"
+    },
     "default_title": "SteamGamesPCtweets",
     "default_popup": "popup.html"
   },
