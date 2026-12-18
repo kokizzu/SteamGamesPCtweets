@@ -208,13 +208,54 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
   } };
 }
 
-async function renderLinkedReport() {
-  const report = linkedReport(await readStore(["posts", "candidates", "steamCheckHistory", "steamClaimHistory"]));
-  $("totals").replaceChildren(...Object.entries(report.rows).map(([label, count]) => {
+function runRows({ collectorState: x = {}, workflowState: steam = {} }) {
+  const s = steam.stats || {};
+  const queued = Math.max(x.queuedGames || 0, s.queued || 0);
+  const checked = s.checked || 0;
+  const stage = s.stage || steam.phase || "Waiting";
+  const status = name => s.stage === name ? (steam.phase === "error" ? "Failed" : "Checking") : "Waiting";
+  return {
+    "X collection": x.phase || "Idle",
+    "Scrolls": x.scrolls || 0,
+    "Post bodies read / posts seen": `${x.bodiesRead || 0} / ${x.visibleAccountPosts || 0}`,
+    "Unique games seen while scrolling": x.visibleSteamLinks || 0,
+    "Steam stage": steam.phase === "error" ? `Failed · ${stage}` : stage,
+    ...(steam.phase === "error" ? { "Failure reason": steam.message } : {}),
+    "Steam sign-in": s.stage === "Steam sign-in" ? status(s.stage) : s.region ? "Signed in" : "Waiting",
+    "Store region": s.region || "—",
+    "Library apps / packages": s.stage === "Load library" || s.libraryApps == null
+      ? status("Load library") : `${s.libraryApps} / ${s.libraryPackages}`,
+    "Current app ID": s.appId || "—",
+    "Checks completed / queued": `${checked} / ${queued}`,
+    "Checks remaining": Math.max(0, queued - checked),
+    "Store cache hits": s.cached || 0,
+    "Check errors": s.errors || 0,
+    "Already owned": checked > (s.errors || 0) ? s.alreadyOwned : "—",
+    "Skipped as ineligible": s.skipped || 0,
+    "Eligible free licenses": s.eligible || 0,
+    "Repeat claims skipped": s.suppressed || 0,
+    "Claims attempted": s.attempted || 0,
+    "Claims accepted / failed": `${s.accepted || 0} / ${s.failed || 0}`,
+    "Awaiting library verification": s.pending || 0,
+    "Added and verified": s.verified || 0
+  };
+}
+
+function renderRows(id, rows) {
+  $(id).replaceChildren(...Object.entries(rows).map(([label, count]) => {
     const row = makeNode("tr");
     row.append(makeNode("th", "", label), makeNode("td", "", count));
     return row;
   }));
+}
+
+async function renderRunStats() {
+  renderRows("run-stats", runRows(await readStore(["collectorState", "workflowState"])));
+}
+
+async function renderLinkedReport() {
+  const report = linkedReport(await readStore(["posts", "candidates", "steamCheckHistory", "steamClaimHistory"]));
+  renderRows("totals", report.rows);
   $("linked-details").hidden = !report.games.length;
   if (!$("linked-details").open) return;
   $("linked-games").replaceChildren(...report.games.map(game => {
@@ -402,6 +443,7 @@ async function renderWorkflowState() {
 }
 
 async function render() {
+  await renderRunStats();
   await renderLinkedReport();
   await renderAccess();
   await renderPosts();
@@ -489,6 +531,7 @@ async function exportPosts() {
     scope: collectorState.scope || "all-history",
     collectorState,
     workflowState,
+    currentRun: runRows({ collectorState, workflowState }),
     linkedGames: linkedReport({ posts, candidates, steamCheckHistory, steamClaimHistory }),
     posts,
     candidates: exportedCandidates
@@ -689,6 +732,7 @@ $("claim-games").addEventListener("click", () => void claimSelected());
 
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes.collectorState || changes.workflowState) void renderRunStats();
   if (changes.posts || changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderLinkedReport();
   if (changes.posts) void renderPosts();
   if (changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderCandidates();

@@ -197,7 +197,7 @@
     }
     if (appIds.length) void browser.runtime.sendMessage({ type: "X_LINKS", scanId, appIds })
       .then(result => {
-        if (!result?.ok) throw new Error(result?.message || "No response from the Steam queue.");
+        if (!result?.ok && !result?.reported) throw new Error(result?.message || "No response from the Steam queue.");
       })
       .catch(error => browser.storage.local.set({ workflowState: { phase: "error", message: error.message } }));
   }
@@ -280,6 +280,7 @@
       scope: "all-history",
       targetId: "",
       scrolls: 0,
+      queuedGames: queued.size,
       tabId,
       startedAt: new Date().toISOString()
     });
@@ -307,6 +308,7 @@
         oldestSeenId,
         visibleCards: result.visibleCards,
         bodiesRead: seenBodies.size,
+        queuedGames: queued.size,
         statusLinkCards: result.statusLinkCards,
         canonicalStatusLinks: result.canonicalStatusLinks,
         matchingAuthors: result.matchingAuthors,

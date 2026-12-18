@@ -257,16 +257,34 @@
     }
     workflowRunning = true;
     const startedAt = Date.now();
-    const setWorkflow = async (state) => browser.storage.local.set({ workflowState: { ...state, targetId, startedAt, updatedAt: Date.now() } });
+    const stats = scan?.stats || {
+      checked: 0, errors: 0, cached: 0, alreadyOwned: 0, skipped: 0,
+      eligible: 0, suppressed: 0, attempted: 0, accepted: 0, failed: 0,
+      verified: 0, pending: 0, queued: 0
+    };
+    if (scan) scan.stats = stats;
+    stats.stage = "Steam sign-in";
+    stats.queued = scan?.seen.size ?? onlyAppIds?.length ?? 0;
+    const setWorkflow = async (state) => {
+      if (scan) stats.queued = scan.seen.size;
+      await browser.storage.local.set({ workflowState: {
+        ...state, stats: { ...stats }, targetId, startedAt, updatedAt: Date.now()
+      } });
+    };
 
     try {
-      await setWorkflow({ phase: "processing", message: "Checking Steam ownership and cached Store details…", checked: 0, claimed: 0 });
+      await setWorkflow({ phase: "processing", message: "Checking Steam sign-in…" });
       const session = await readSteamSession();
+      if (scan?.accountId && scan.accountId !== session.accountId) throw new Error("Steam account changed. Restart the scan.");
+      stats.region = session.country || "Store default";
+      stats.stage = "Load library";
       await setWorkflow({ phase: "processing", message: session.country
         ? `Checking your Steam library (store country ${session.country})…`
         : "Checking your Steam library using the signed-in Store region…", checked: 0, claimed: 0 });
-      if (scan?.accountId && scan.accountId !== session.accountId) throw new Error("Steam account changed. Restart the scan.");
       const library = scan?.library || await readOwnedLibrary();
+      stats.libraryApps = library.apps.size;
+      stats.libraryPackages = library.packages.size;
+      stats.stage = "Match links";
       if (scan) Object.assign(scan, { accountId: session.accountId, library });
       const store = await browser.storage.local.get(["posts", "candidates", CLAIM_HISTORY_KEY]);
       const posts = Array.isArray(store.posts) ? store.posts : [];
@@ -312,6 +330,7 @@
         /^\d{4,12}$/.test(String(candidate.appId || "")) &&
         sourceIsAccountPost(candidate) && sourceIsInScope(candidate, targetId) && (!only || only.has(String(candidate.appId)))
       );
+      if (!scan) stats.queued = candidatesToProcess.length;
       await browser.storage.local.set({ candidates: allCandidates });
       let checked = 0;
       let claimed = 0;
@@ -319,6 +338,9 @@
       const acceptedIds = new Set();
 
       for (const candidate of candidatesToProcess) {
+        stats.stage = "Check app";
+        stats.appId = candidate.appId;
+        await setWorkflow({ phase: "processing", message: `Checking app ${candidate.appId}…` });
         let checkedCandidate;
         try {
           checkedCandidate = await inspectCandidate(candidate, { ...session, library });
@@ -327,6 +349,14 @@
         }
         byAppId.set(String(candidate.appId), checkedCandidate);
         checked += 1;
+        stats.checked++;
+        if (checkedCandidate.owned == null) stats.errors++;
+        else {
+          if (checkedCandidate.metadataCacheHit) stats.cached++;
+          if (checkedCandidate.owned) stats.alreadyOwned++;
+          else if (checkedCandidate.claimable) stats.eligible++;
+          else stats.skipped++;
+        }
 
         if (checkedCandidate.claimable && !checkedCandidate.owned && checkedCandidate.eligiblePackages.length === 1) {
           const pkg = checkedCandidate.eligiblePackages[0];
@@ -335,7 +365,11 @@
           const attempts = Array.isArray(storedAttempts) ? storedAttempts : storedAttempts ? [storedAttempts] : [];
           const oldAttempt = attempts[attempts.length - 1];
           if (oldAttempt && Date.now() - Number(oldAttempt.at || 0) < CLAIM_RETRY_TTL_MS) {
-            if (oldAttempt.accepted) acceptedIds.add(String(candidate.appId));
+            stats.suppressed++;
+            if (oldAttempt.accepted) {
+              stats.pending++;
+              acceptedIds.add(String(candidate.appId));
+            }
             checkedCandidate.claimable = false;
             checkedCandidate.message = oldAttempt.state === "pending"
               ? "A recent claim request has no recorded result; skipping a repeat request for 24 hours."
@@ -347,6 +381,9 @@
             attempts.push({ at: attemptAt, state: "pending", accepted: null, message: "Claim request pending." });
             claimHistory[attemptKey] = attempts.slice(-HISTORY_LIMIT);
             await browser.storage.local.set({ [CLAIM_HISTORY_KEY]: claimHistory });
+            stats.stage = "Claim license";
+            stats.attempted++;
+            await setWorkflow({ phase: "processing", message: `Requesting free license for app ${candidate.appId}…` });
             try {
               const result = await claimFreeLicense(pkg.packageId, session.sessionId);
               claimHistory[attemptKey][claimHistory[attemptKey].length - 1] = {
@@ -358,10 +395,13 @@
               checkedCandidate.message = result.message;
               checkedCandidate.claimable = false;
               if (result.accepted) {
+                stats.accepted++;
+                stats.pending++;
                 claimed += 1;
                 acceptedIds.add(String(candidate.appId));
-              }
+              } else stats.failed++;
             } catch (error) {
+              stats.failed++;
               claimHistory[attemptKey][claimHistory[attemptKey].length - 1] = {
                 at: attemptAt,
                 state: "failed",
@@ -378,10 +418,18 @@
           candidates: [...byAppId.values()],
           [CLAIM_HISTORY_KEY]: claimHistory
         });
+        stats.stage = "Checked app";
         await setWorkflow({ phase: "processing", message: `Checked ${checked} of ${candidatesToProcess.length} candidates; ${claimed} free-license request(s) accepted.`, checked, total: candidatesToProcess.length, claimed });
       }
 
+      delete stats.appId;
+      if (acceptedIds.size) {
+        stats.stage = "Verify additions";
+        await setWorkflow({ phase: "processing", message: `Verifying ${acceptedIds.size} Steam additions…` });
+      }
       const verifiedLibrary = acceptedIds.size ? await readOwnedLibrary() : library;
+      stats.libraryApps = verifiedLibrary.apps.size;
+      stats.libraryPackages = verifiedLibrary.packages.size;
       if (scan) scan.library = verifiedLibrary;
       let owned = 0;
       let verified = 0;
@@ -402,12 +450,15 @@
         return { ...candidate, owned: isOwned, claimable: !isOwned && Boolean(candidate.claimable) };
       });
       await browser.storage.local.set({ candidates: finalCandidates });
+      stats.verified += verified;
+      stats.pending -= verified;
+      stats.stage = scan && scan.seen.size > stats.checked ? "Next batch" : "Batch finished";
       const summary = `${checked} checked, ${owned} owned, ${verified} addition(s) verified${claimed > verified ? `, ${claimed - verified} accepted but not yet visible` : ""}.`;
       await setWorkflow({ phase: "done", message: summary, checked, total: candidatesToProcess.length, claimed, owned, verified });
       return { ok: true, checked, claimed, owned, verified };
     } catch (error) {
-      await setWorkflow({ phase: "error", message: error.message, checked: 0, claimed: 0 });
-      return { ok: false, message: error.message };
+      await setWorkflow({ phase: "error", message: error.message, checked: stats.checked, claimed: stats.accepted });
+      return { ok: false, message: error.message, reported: true };
     } finally {
       workflowRunning = false;
     }

@@ -31,6 +31,8 @@ The supplied Dec 11 status is preloaded with Bomb And Conquer (3026390), Pushlin
 
 ## Check and add Steam games
 
+Current run shows scan progress, Steam sign-in and region, library size, queue and Store checks, eligibility, claim outcomes and library verification. Failed steps retain their reason. The second table shows saved links and the latest known outcomes across runs. Both tables are included in exports.
+
 Version 0.1.6 reads the Store country from HTML-encoded Steam configuration. If the country is absent, ownership checks continue and signed-in Store requests omit the country override. These offers bypass the country cache. The same zero-cost license checks apply. Reload the extension, refresh the X tab and start again to retry a previously stopped queue.
 
 The popup and background queue share a five-second minimum interval between Steam Store request starts. This covers session, ownership, app details, title search, claims and verification. Cache hits and X scrolling do not wait for the Steam timer.

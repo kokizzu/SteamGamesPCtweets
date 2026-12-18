@@ -63,6 +63,7 @@ async function main() {
     starts.push(now);
     const url = String(input);
     if (url === `${STORE}/?l=english`) {
+      if (countryMarkup === "signed-out") return response({ text: "Sign in" });
       return response({ text: 'var g_sessionID = "fixture-session"; var g_AccountID = 76561197960265728;' + countryMarkup });
     }
     if (url === `${STORE}/dynamicstore/userdata/`) {
@@ -122,6 +123,14 @@ async function main() {
   assert.equal((await later).checked, 1);
   assert.equal(state.steamCheckHistory["5001"].length, 1);
   assert.equal(libraryCalls, 2, "later discoveries reuse the refreshed library");
+  const stats = state.workflowState.stats;
+  assert.equal(stats.region, "ID");
+  assert.equal(stats.checked, 2);
+  assert.equal(stats.skipped, 1);
+  assert.equal(stats.attempted, 1);
+  assert.equal(stats.verified, 1);
+  assert.equal(stats.pending, 0);
+  assert.equal(stats.libraryApps, 1);
   await listener({ type: "X_COLLECTION_DONE", scanId: "live" }, sender);
   assert.equal(state.steamCheckHistory[APP_ID].length, 1, "live duplicates and completion do not recheck a game");
   assert.equal(first.ok, true, "the automatic all-history workflow completes");
@@ -148,10 +157,18 @@ async function main() {
   const missing = await listener({ ...live, scanId: "missing-country" }, sender);
   assert.equal(missing.checked, 1, "missing country must not block ownership checks");
   assert.equal(missing.owned, 1);
+  assert.equal(state.workflowState.stats.region, "Store default");
+  assert.equal(state.workflowState.stats.alreadyOwned, 1);
   assert.deepEqual(detailsRequests.at(-1), { country: null, credentials: "include" });
   assert.equal(claimCalls, 1, "no duplicate claim when country is missing");
   countryMarkup = 'var g_strCountryCode = "US";';
   assert.equal((await context.SteamGamesSteam.readSteamSession()).country, "US");
+  countryMarkup = "signed-out";
+  const failed = await listener({ ...live, scanId: "signed-out" }, sender);
+  assert.equal(failed.ok, false);
+  assert.equal(state.workflowState.stats.stage, "Steam sign-in");
+  assert.equal(state.workflowState.stats.checked, 0);
+  countryMarkup = "";
   assert.equal(starts[0], initialTime, "first Steam request starts immediately");
   assert(starts.slice(1).every((start, i) => start - starts[i] >= 5000), "space every Steam request by five seconds");
   await Promise.all([context.SteamGamesSteam.readOwnedLibrary(), context.SteamGamesSteam.readSteamSession()]);

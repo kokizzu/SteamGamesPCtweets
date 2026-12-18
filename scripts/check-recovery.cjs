@@ -41,10 +41,17 @@ async function main() {
     tabs: { query: async () => [{ id: 7, ...sender }], sendMessage: async (_, m) => { started = m.type === "X_START"; } },
     scripting: { executeScript: async () => {} }
   };
-  const report = await vm.runInNewContext(popup + "\nstartXCollection().then(() => linkedReport)", {
+  const [report, runRows] = await vm.runInNewContext(popup + "\nstartXCollection().then(() => [linkedReport, runRows])", {
     browser, URL, document: { getElementById: () => ({}) }, fetch: async () => ({ json: async () => local })
   });
   assert(started);
+  const blocked = runRows({ collectorState: { queuedGames: 142 }, workflowState: {
+    phase: "error", message: "Sign in again", stats: { stage: "Steam sign-in" }
+  } });
+  assert.equal(blocked["Steam sign-in"], "Failed");
+  assert.equal(blocked["Failure reason"], "Sign in again");
+  assert.equal(blocked["Checks remaining"], 142);
+  assert.equal(blocked["Already owned"], "—");
   assert.deepEqual(state.posts.map(p => p.id), ids);
   assert(state.posts.every(p => p.text && p.fromEmbed));
   const initial = report(state);
