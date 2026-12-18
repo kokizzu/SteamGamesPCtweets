@@ -212,6 +212,7 @@ async function main() {
       innerHeight: 800,
       scrollBy(_x, y) {
         scrollByCalls += 1;
+        if (scrollByCalls === 1) assert(messages.some(m => m.type === "X_LINKS"), "queue Steam before scrolling ends");
         if (!page.children.length) return;
         scroller.scrollTop += y;
         if (scrollByCalls === 1) {
@@ -240,6 +241,9 @@ async function main() {
   });
 
   const posts = stored.posts || [];
+  const batches = messages.filter(m => m.type === "X_LINKS");
+  assert.equal(batches.length, 2, "only new discoveries trigger live checks");
+  assert.deepEqual(Array.from(batches[1].appIds), ["4606530"]);
   const ids = Array.from(posts, (post) => String(post.id));
   assert(!ids.includes("2131284000000000000"), "a reference cannot override another author's timestamp");
   assert(ids.includes("2131400000000000000"), "role-based posts are scanned alongside ordinary articles");
@@ -256,7 +260,7 @@ async function main() {
   assert.equal(scrollToTopCalls, 1, "the collector starts at the newest end of the profile timeline");
   assert(scrollByCalls > 180, "the collector continues scrolling beyond the old 180-scroll limit");
   assert.equal(stored.collectorState.count, 4 + extraOlderPosts.length, "the saved count includes all dynamically loaded original posts");
-  assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
+  assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.scanId === batches[0].scanId), "completion closes the live queue without replaying the scan");
 
   page.children = [];
   await listeners[0]({ type: "X_START", tabId: 7 });

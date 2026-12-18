@@ -28,7 +28,7 @@
       throw new Error("Steam is not signed in on this Firefox profile. Sign in at store.steampowered.com, then retry.");
     }
     if (!country) throw new Error("Steam did not expose your store country; no claim was attempted.");
-    return { sessionId, country };
+    return { sessionId, country, accountId };
   }
 
   async function readOwnedLibrary() {
@@ -224,7 +224,7 @@
     throw new Error(code ? `Steam rejected the free-license request (code ${code}).` : "Steam did not confirm the free-license request.");
   }
 
-  async function runAutoWorkflow(targetId = "", onlyAppIds = null) {
+  async function runAutoWorkflow(targetId = "", onlyAppIds = null, scan = null) {
     targetId = String(targetId || "");
     if (targetId && !/^\d{8,24}$/.test(targetId)) return { ok: false, message: "Invalid X history boundary." };
     if (workflowRunning) return { ok: false, message: "The Steam check is already running." };
@@ -240,11 +240,15 @@
     try {
       await setWorkflow({ phase: "processing", message: "Checking Steam ownership and cached Store details…", checked: 0, claimed: 0 });
       const session = await readSteamSession();
-      const library = await readOwnedLibrary();
+      if (scan?.accountId && scan.accountId !== session.accountId) throw new Error("Steam account changed. Restart the scan.");
+      const library = scan?.library || await readOwnedLibrary();
+      if (scan) Object.assign(scan, { accountId: session.accountId, library });
       const store = await browser.storage.local.get(["posts", "candidates", CLAIM_HISTORY_KEY]);
       const posts = Array.isArray(store.posts) ? store.posts : [];
       const candidates = Array.isArray(store.candidates) ? store.candidates : [];
       const byAppId = new Map(candidates.map((candidate) => [String(candidate.appId), candidate]));
+      const only = Array.isArray(onlyAppIds) ? new Set(onlyAppIds.map(String)) : null;
+      const linked = new Set();
 
       for (const post of posts) {
         if (!/^\d{8,24}$/.test(String(post.id || ""))) continue;
@@ -258,6 +262,8 @@
           while ((match = pattern.exec(String(value)))) found.add(match[1]);
         }
         for (const appId of found) {
+          if (only && !only.has(appId)) continue;
+          linked.add(appId);
           const old = byAppId.get(appId);
           const keepOldSource = old && sourceIsAccountPost(old) && sourceIsInScope(old, targetId);
           byAppId.set(appId, {
@@ -276,8 +282,8 @@
       }
 
       const allCandidates = [...byAppId.values()];
-      const only = Array.isArray(onlyAppIds) ? new Set(onlyAppIds.map(String)) : null;
       const candidatesToProcess = allCandidates.filter((candidate) =>
+        (!scan || linked.has(String(candidate.appId))) &&
         /^\d{4,12}$/.test(String(candidate.appId || "")) &&
         sourceIsAccountPost(candidate) && sourceIsInScope(candidate, targetId) && (!only || only.has(String(candidate.appId)))
       );
@@ -351,6 +357,7 @@
       }
 
       const verifiedLibrary = acceptedIds.size ? await readOwnedLibrary() : library;
+      if (scan) scan.library = verifiedLibrary;
       let owned = 0;
       let verified = 0;
       const processedIds = new Set(candidatesToProcess.map((candidate) => String(candidate.appId)));

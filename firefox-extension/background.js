@@ -26,7 +26,39 @@ async function recoverPosts(ids) {
   return found;
 }
 
+// Keep one writer for candidate and claim history while the X tab continues scrolling.
+let tail = Promise.resolve();
+const scans = new Map();
+function stream(message, sender) {
+  const key = `${sender.tab.id}/${message.scanId}`;
+  if (message.type === "X_COLLECTION_DONE") {
+    scans.delete(sender.tab.id);
+    return tail;
+  }
+  let scan = scans.get(sender.tab.id);
+  if (scan?.key !== key) {
+    scan = { key, seen: new Set(), library: null };
+    scans.set(sender.tab.id, scan);
+  }
+  const ids = [...new Set(message.appIds)].filter(id => !scan.seen.has(id));
+  if (!ids.length) return tail;
+  for (const id of ids) scan.seen.add(id);
+  tail = tail.then(async () => {
+    if (scan.failure) return scan.failure;
+    const result = await SteamGamesSteam.runAutoWorkflow("", ids, scan);
+    if (!result.ok) scan.failure = result;
+    return result;
+  }).catch(error => (scan.failure = { ok: false, message: error.message }));
+  return tail;
+}
+
 browser.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type === "X_LINKS" || (message?.type === "X_COLLECTION_DONE" && message.scanId)) {
+    if (!sender.tab || !/^https:\/\/x\.com\/SteamGamesPC\/?(?:[?#]|$)/i.test(sender.url) ||
+        (message.type === "X_LINKS" && (!Array.isArray(message.appIds) ||
+          !message.appIds.every(id => /^\d{4,12}$/.test(id))))) return undefined;
+    return stream(message, sender);
+  }
   if (message?.type === "X_RECOVER" && /^https:\/\/x\.com\/SteamGamesPC\/?(?:[?#]|$)/i.test(sender.url) &&
       Array.isArray(message.ids) && message.ids.length <= 30 && message.ids.every(id => /^\d{8,24}$/.test(id))) {
     return recoverPosts(message.ids);

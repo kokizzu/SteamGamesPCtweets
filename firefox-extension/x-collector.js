@@ -181,8 +181,29 @@
   const recovered = new Map();
   const seenSteamLinks = new Set();
 
+  const queued = new Set();
+  let scanId;
+
+  function queueSteam(posts) {
+    const appIds = [];
+    for (const post of posts) {
+      if (post.handle !== "@SteamGamesPC" || post.url !== `https://x.com/SteamGamesPC/status/${post.id}`) continue;
+      for (const link of post.steamLinks || []) {
+        const id = link.match(/^https:\/\/store\.steampowered\.com\/app\/(\d{4,12})(?:\/|$)/)?.[1];
+        if (!id || queued.has(id)) continue;
+        queued.add(id);
+        appIds.push(id);
+      }
+    }
+    if (appIds.length) void browser.runtime.sendMessage({ type: "X_LINKS", scanId, appIds })
+      .then(result => {
+        if (!result?.ok) throw new Error(result?.message || "No response from the Steam queue.");
+      })
+      .catch(error => browser.storage.local.set({ workflowState: { phase: "error", message: error.message } }));
+  }
+
   function notifyWorkflow(tabId) {
-    void browser.runtime.sendMessage({ type: "X_COLLECTION_DONE", targetId: "", tabId }).catch(() => {});
+    void browser.runtime.sendMessage({ type: "X_COLLECTION_DONE", targetId: "", tabId, scanId }).catch(() => {});
   }
 
   async function scan() {
@@ -218,6 +239,7 @@
       for (const link of record.steamLinks) seenSteamLinks.add(link);
     }
     await saveRecords(records);
+    queueSteam(records);
     return {
       oldestSeenId,
       visibleCards: articles.length,
@@ -241,7 +263,10 @@
     seenIds.clear();
     seenBodies.clear();
     recovered.clear();
+    queued.clear();
+    scanId = String(Date.now());
     const saved = await browser.storage.local.get("posts");
+    queueSteam(saved.posts || []);
     for (const post of saved.posts || []) {
       if (post.fromEmbed) recovered.set(post.id, post);
     }
@@ -293,7 +318,7 @@
 
       if (result.visibleAccountPosts > 0 && unchangedOldestPages >= 8) {
         running = false;
-        await writeState({ phase: "done", message: "No older posts loaded after repeated scrolls; starting the Steam check.", scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
+        await writeState({ phase: "done", message: "No older posts loaded. Any queued Steam checks will finish in the background.", scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
         notifyWorkflow(tabId);
         return;
       }
@@ -323,7 +348,7 @@
     }
     await writeState({
       phase: seenIds.size > 0 ? "done" : "error",
-      message: seenIds.size > 0 ? "Collection stopped; starting the Steam check." : `Collection stopped with no recognized posts (${seenSteamLinks.size} Steam links).`,
+      message: seenIds.size > 0 ? "Collection stopped. Queued Steam checks continue." : `Collection stopped with no recognized posts (${seenSteamLinks.size} Steam links).`,
       scope: "all-history",
       targetId: "",
       scrolls: currentScrolls,

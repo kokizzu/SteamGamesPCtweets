@@ -58,6 +58,9 @@ async function main() {
       return response({ json: { rgOwnedApps: owned ? [APP_ID] : [], rgOwnedPackages: [] } });
     }
     if (url.startsWith(`${STORE}/api/appdetails/`)) {
+      if (url.includes("5001")) return response({ json: {
+        5001: { success: true, data: { name: "Paid", type: "game", packages: [], package_groups: [] } }
+      } });
       appDetailsCalls += 1;
       return response({ json: {
         [APP_ID]: {
@@ -87,7 +90,22 @@ async function main() {
   const corePath = path.join(projectRoot, "firefox-extension", "steam-core.js");
   vm.runInContext(fs.readFileSync(corePath, "utf8"), context, { filename: corePath });
 
-  const first = await vm.runInContext('globalThis.SteamGamesSteam.runAutoWorkflow("")', context);
+  let listener;
+  browser.runtime = { onMessage: { addListener(fn) { listener = fn; } } };
+  vm.runInContext(fs.readFileSync(path.join(projectRoot, "firefox-extension", "background.js"), "utf8"), context);
+  const sender = { url: "https://x.com/SteamGamesPC", tab: { id: 7 } };
+  const live = { type: "X_LINKS", appIds: [APP_ID], scanId: "live" };
+  const firstBatch = listener(live, sender);
+  const duplicate = listener(live, sender);
+  state.posts[0].steamLinks.push(`${STORE}/app/5001/`);
+  const later = listener({ ...live, appIds: ["5001", APP_ID] }, sender);
+  const first = await firstBatch;
+  await duplicate;
+  assert.equal((await later).checked, 1);
+  assert.equal(state.steamCheckHistory["5001"].length, 1);
+  assert.equal(libraryCalls, 2, "later discoveries reuse the refreshed library");
+  await listener({ type: "X_COLLECTION_DONE", scanId: "live" }, sender);
+  assert.equal(state.steamCheckHistory[APP_ID].length, 1, "live duplicates and completion do not recheck a game");
   assert.equal(first.ok, true, "the automatic all-history workflow completes");
   assert.equal(first.claimed, 1, "one verified zero-cost license is claimed automatically");
   assert.equal(first.verified, 1, "the accepted claim is confirmed in the refreshed library");

@@ -397,6 +397,7 @@ async function renderCollectorState() {
 
 async function renderWorkflowState() {
   const { workflowState = {} } = await readStore("workflowState");
+  setText($("live-steam"), workflowState.message ? `Steam · ${workflowState.message}` : "");
   if (workflowState.message) setText(steamStatus, workflowState.message);
 }
 
@@ -431,7 +432,7 @@ async function startXCollection() {
     }
     await writeStore({
       collectorState: { phase: "starting", message: "Starting the feed collector from newest posts…", scope: "all-history", tabId: tab.id, scrolls: 0, count: 0 },
-      workflowState: { phase: "collecting", message: "Collecting original posts from newest to older; Steam check and safe claims run when the feed ends.", scope: "all-history", startedAt: Date.now() }
+      workflowState: { phase: "collecting", message: "Waiting for linked games. Checks run during scrolling.", scope: "all-history", startedAt: Date.now() }
     });
     const { posts = [] } = await readStore("posts");
     const local = await fetch(browser.runtime.getURL("recovered-posts.json"))
@@ -464,9 +465,10 @@ async function exportPosts() {
     posts = [],
     candidates = [],
     collectorState = {},
+    workflowState = {},
     steamCheckHistory = {},
     steamClaimHistory = {}
-  } = await readStore(["posts", "candidates", "collectorState", "steamCheckHistory", "steamClaimHistory"]);
+  } = await readStore(["posts", "candidates", "collectorState", "workflowState", "steamCheckHistory", "steamClaimHistory"]);
   const exportedCandidates = candidates.map(({ appId, title, sourceStatusId, sourceUrl, message, owned, claimable }) => {
     const appKey = String(appId);
     const claimHistory = Object.entries(steamClaimHistory)
@@ -486,6 +488,7 @@ async function exportPosts() {
     account: "@SteamGamesPC",
     scope: collectorState.scope || "all-history",
     collectorState,
+    workflowState,
     linkedGames: linkedReport({ posts, candidates, steamCheckHistory, steamClaimHistory }),
     posts,
     candidates: exportedCandidates
