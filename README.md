@@ -15,7 +15,7 @@ Firefox temporary add-ons are removed when Firefox closes, so load the manifest 
 
 1. Open the account’s profile timeline in the active tab and sign in if needed.
 2. Open the extension on the @SteamGamesPC profile and click **Start scan and auto-add**. No starting post ID is needed; the scan begins with the newest posts on the profile.
-3. The collector reads visible top-level posts, checks the exact account author, extracts the status ID from its timestamp link, and records Steam app links. It keeps original @SteamGamesPC posts, excludes other accounts and reposts, and scrolls until X stops loading older posts or 180 scrolls. Collected posts are deduplicated by status ID. You can stop it any time.
+3. The collector reads visible top-level posts, checks the exact account author, extracts the status ID from its timestamp link, and records Steam app links. It keeps original @SteamGamesPC posts, excludes other accounts and reposts, and keeps scrolling until X stops loading older posts (eight repeated scans with the same oldest post). Collected posts are deduplicated by status ID. You can stop it any time.
 4. When scrolling ends, the background worker checks the Steam library and automatically claims candidates only when the app is a released game with exactly one Store package explicitly marked as a zero-cost free license. The extension rechecks the library once after Steam accepts any claims.
 5. Review matching posts in the popup and use **Export collected posts** to save a local JSON file.
 

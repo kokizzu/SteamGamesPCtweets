@@ -194,7 +194,6 @@
     let oldestSeenId = "";
     let unchangedOldestPages = 0;
     let emptyScans = 0;
-    const maxScrolls = 180;
     await writeState({
       phase: "running",
       message: "Reading original @SteamGamesPC posts from newest to older.",
@@ -209,7 +208,7 @@
     if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
     await sleep(500);
 
-    for (let scrolls = 0; scrolls < maxScrolls && running; scrolls += 1) {
+    for (let scrolls = 0; running; scrolls += 1) {
       currentScrolls = scrolls + 1;
       const result = await scan();
       if (result.oldestSeenId) {
@@ -266,10 +265,10 @@
     }
     await writeState({
       phase: seenIds.size > 0 ? "done" : "error",
-      message: seenIds.size > 0 ? `Scroll limit reached after saving ${seenIds.size} posts; starting the Steam check.` : `Scroll limit reached with no recognized posts (${seenSteamLinks.size} Steam links).`,
+      message: seenIds.size > 0 ? "Collection stopped; starting the Steam check." : `Collection stopped with no recognized posts (${seenSteamLinks.size} Steam links).`,
       scope: "all-history",
       targetId: "",
-      scrolls: maxScrolls,
+      scrolls: currentScrolls,
       oldestSeenId,
       visibleAccountPosts: seenIds.size,
       visibleSteamLinks: seenSteamLinks.size,

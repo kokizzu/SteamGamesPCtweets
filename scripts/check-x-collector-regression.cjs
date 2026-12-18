@@ -113,6 +113,8 @@ function descendants(root, selector) {
 async function main() {
   const sample = makePost({ id: START_ID, apps: ["3026390"], quotedApps: ["8888888"] });
   const older = makePost({ id: OLDER_ID, apps: ["4606530"] });
+  const extraOlderIds = Array.from({ length: 185 }, (_, index) => String(BigInt(OLDER_ID) - BigInt(index + 1)));
+  const extraOlderPosts = extraOlderIds.map((id) => makePost({ id }));
   const newer = makePost({ id: "2131400000000000000", apps: ["7777777"] });
   const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
@@ -161,6 +163,7 @@ async function main() {
         scrollByCalls += 1;
         scroller.scrollTop += y;
         if (scrollByCalls === 1) page.append(older);
+        else if (extraOlderPosts[scrollByCalls - 2]) page.append(extraOlderPosts[scrollByCalls - 2]);
       },
       scrollTo(_x, y) { scrollToTopCalls += 1; scroller.scrollTop = y; }
     },
@@ -183,16 +186,16 @@ async function main() {
 
   const posts = stored.posts || [];
   const ids = Array.from(posts, (post) => String(post.id));
-  assert.deepEqual(ids, ["2131400000000000000", START_ID, OLDER_ID], "newer, example, and older original posts are saved in descending order without a cutoff");
+  assert.deepEqual(ids, ["2131400000000000000", START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
   assert.deepEqual(Array.from(posts[1].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
   assert.equal(stored.collectorState.scope, "all-history", "the collector scans without a user-supplied starting ID");
   assert.equal(scrollToTopCalls, 1, "the collector starts at the newest end of the profile timeline");
-  assert(scrollByCalls > 0, "the collector scrolls down to load older posts");
-  assert.equal(stored.collectorState.count, 3, "the saved count includes all three original account posts");
+  assert(scrollByCalls > 180, "the collector continues scrolling beyond the old 180-scroll limit");
+  assert.equal(stored.collectorState.count, 3 + extraOlderPosts.length, "the saved count includes all dynamically loaded original posts");
   assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
 
-  console.log("X collector regression passed: no-ID full-history scan, expanded Steam link, and exact-account filtering.");
+  console.log("X collector regression passed: no-ID scrolling beyond 180 loads, expanded Steam link, and exact-account filtering.");
 }
 
 main().catch((error) => {
