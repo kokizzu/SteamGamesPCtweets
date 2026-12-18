@@ -23,18 +23,36 @@
   const ELIGIBILITY_VERSION = 2;
   let workflowRunning = false;
   const STEAM_INTERVAL_MS = 5000;
+  const REQUEST_TIMEOUT = 30000;
+
+  function needsRecheck(check) {
+    return check?.owned === false && !check.claimable && (check.eligibilityVersion || 1) < ELIGIBILITY_VERSION;
+  }
 
   // The popup and background page share the extension origin and this lock.
   async function steamFetch(input, options) {
-    if (new URL(input).origin !== STORE) throw new Error("Expected a Steam Store URL.");
+    const { origin, pathname } = new URL(input);
+    if (origin !== STORE) throw new Error("Expected a Steam Store URL.");
+    const operation = pathname === "/" ? "Checking sign-in" :
+      pathname.startsWith("/dynamicstore/") ? "Reading library" :
+      pathname.startsWith("/app/") ? "Inspecting Store page" :
+      pathname.startsWith("/freelicense/") ? "Requesting free license" : "Reading game details";
+    const activity = (step, until = 0) => workflowRunning && browser.storage.local.set({
+      steamActivity: { operation, step, since: Date.now(), until }
+    });
+    await activity("Waiting for the Steam request slot");
     return navigator.locks.request("steam-store-request", async () => {
       const { steamNextRequestAt = 0 } = await browser.storage.local.get("steamNextRequestAt");
       const wait = Math.min(STEAM_INTERVAL_MS, steamNextRequestAt - Date.now());
-      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      if (wait > 0) {
+        await activity("Five-second spacing", Date.now() + wait);
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
       await checkPause();
+      await activity("Waiting for Steam", Date.now() + REQUEST_TIMEOUT);
       const nextStart = Date.now() + STEAM_INTERVAL_MS;
       try {
-        const response = await fetch(input, options);
+        const response = await fetch(input, { ...options, signal: globalThis.AbortSignal?.timeout(REQUEST_TIMEOUT) });
         if (response.status === 429) {
           const header = response.headers?.get("Retry-After");
           const retry = /^\d+$/.test(header) ? Date.now() + Number(header) * 1000 : Date.parse(header);
@@ -352,7 +370,7 @@
         }
       } else if (check?.owned === true || candidates.get(id)?.owned === true) stats.alreadyOwned++;
       else if (check?.owned === false && !check.claimable) {
-        if ((check.eligibilityVersion || 1) < ELIGIBILITY_VERSION) {
+        if (needsRecheck(check)) {
           recheck.add(id);
           continue;
         }
@@ -383,11 +401,14 @@
     stats.queued = scan?.seen.size ?? onlyAppIds?.length ?? 0;
     const setWorkflow = async (state) => {
       if (scan) stats.queued = scan.seen.size;
-      await browser.storage.local.set({ workflowState: {
+      await browser.storage.local.set({ steamActivity: null, workflowState: {
         ...state, stats: { ...stats }, targetId, startedAt, updatedAt: Date.now()
       } });
     };
 
+    const recordError = message => {
+      stats.lastError = { message, at: Date.now(), appId: stats.appId, stage: stats.stage };
+    };
     try {
       let verify = new Set();
       if (scan) {
@@ -486,6 +507,7 @@
         await checkPause();
         stats.stage = "Check app";
         stats.appId = candidate.appId;
+        stats.nextAppId = candidatesToProcess[checked + 1]?.appId;
         await setWorkflow({ phase: "processing", message: `Checking app ${candidate.appId}…` });
         let checkedCandidate;
         try {
@@ -501,7 +523,10 @@
         byAppId.set(String(candidate.appId), checkedCandidate);
         checked += 1;
         if (checkedCandidate.owned != null) stats.checked++;
-        if (checkedCandidate.owned == null) stats.errors++;
+        if (checkedCandidate.owned == null) {
+          stats.errors++;
+          recordError(checkedCandidate.message);
+        }
         else {
           if (checkedCandidate.metadataCacheHit) stats.cached++;
           if (checkedCandidate.owned) stats.alreadyOwned++;
@@ -551,7 +576,10 @@
                 stats.pending++;
                 claimed += 1;
                 acceptedIds.add(String(candidate.appId));
-              } else stats.failed++;
+              } else {
+                stats.failed++;
+                recordError(result.message);
+              }
             } catch (error) {
               if (error.phase) {
                 Object.assign(claimHistory[attemptKey].at(-1), { state: "interrupted", message: error.message });
@@ -559,10 +587,15 @@
                 stats.checked--;
                 throw error;
               }
-              stats.failed++;
+              recordError(error.message);
+              const unknown = error.name === "TimeoutError" || error.name === "AbortError";
+              if (unknown) {
+                stats.pending++;
+                acceptedIds.add(String(candidate.appId));
+              } else stats.failed++;
               claimHistory[attemptKey][claimHistory[attemptKey].length - 1] = {
                 at: attemptAt,
-                state: "failed",
+                state: unknown ? "pending" : "failed",
                 accepted: false,
                 message: error.message
               };
@@ -602,7 +635,7 @@
           return { ...candidate, owned: true, claimable: false, message: "In your Steam library; ownership verified." };
         }
         if (acceptedIds.has(String(candidate.appId))) {
-          return { ...candidate, owned: isOwned, claimable: false, message: "Steam accepted the request. Waiting for ownership verification." };
+          return { ...candidate, owned: isOwned, claimable: false, message: "Request sent. Waiting for ownership verification." };
         }
         if (isOwned) return { ...candidate, owned: true, claimable: false, message: "Already in your Steam account." };
         return { ...candidate, owned: isOwned, claimable: !isOwned && Boolean(candidate.claimable) };
@@ -615,6 +648,7 @@
       await setWorkflow({ phase: "done", message: summary, checked, total: candidatesToProcess.length, claimed, owned, verified });
       return { ok: true, checked, claimed, owned, verified };
     } catch (error) {
+      if (error.phase !== "paused") recordError(error.message);
       stats.stage = error.phase || stats.stage;
       await setWorkflow({ phase: error.phase || "error", message: error.message, checked: stats.checked, claimed: stats.accepted });
       return { ok: false, message: error.message, reported: true };
@@ -625,6 +659,8 @@
   }
 
   globalThis.SteamGamesSteam = {
+    isRunning: () => workflowRunning,
+    needsRecheck,
     storePackages,
     steamFetch,
     readSteamSession,

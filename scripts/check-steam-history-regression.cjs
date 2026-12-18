@@ -27,6 +27,7 @@ async function main() {
   let claimCalls = 0;
   let libraryCalls = 0;
   let throttle = false;
+  let timeoutClaim = false;
   let countryMarkup = '<div data-config="{&quot;COUNTRY&quot;:&quot;ID&quot;}"></div>';
   const detailsRequests = [];
   const starts = [];
@@ -96,6 +97,7 @@ async function main() {
     }
     if (url === `${STORE}/freelicense/addfreelicense/${PACKAGE_ID}` && init.method === "POST") {
       claimCalls += 1;
+      if (timeoutClaim) throw Object.assign(new Error("Timed out"), { name: "TimeoutError" });
       owned = true;
       return response({ url, text: "[]" });
     }
@@ -103,6 +105,7 @@ async function main() {
   };
 
   const context = vm.createContext({ browser, fetch, URL, URLSearchParams, console, navigator,
+    AbortSignal: { timeout(ms) { assert.equal(ms, 30000); return {}; } },
     Date: class extends Date { static now() { return now; } },
     setTimeout(callback, delay) { now += delay; callback(); }
   });
@@ -115,6 +118,10 @@ async function main() {
   const sender = { url: "https://x.com/SteamGamesPC", tab: { id: 7 } };
   const live = { type: "X_LINKS", appIds: [APP_ID], scanId: "live" };
   const firstBatch = listener(live, sender);
+  const panel = { tab: { id: 8 }, url: "moz-extension://test/popup.html" };
+  browser.runtime.getURL = path => "moz-extension://test/" + path;
+  assert.equal((await listener({type:"STEAM_STATUS"}, panel)).busy, true);
+  assert.equal((await listener({type:"STEAM_RESUME"}, panel)).busy, true);
   const duplicate = listener(live, sender);
   state.posts[0].steamLinks.push(`${STORE}/app/5001/`);
   const later = listener({ ...live, appIds: ["5001", APP_ID] }, sender);
@@ -215,8 +222,11 @@ async function main() {
   const startDetails = detailsRequests.length;
   restart();
   throttle = true;
-  const resumeSaved = () => listener({ type: "STEAM_RESUME" }, {});
-  await resumeSaved();
+  const resumeSaved = () => listener({ type: "STEAM_RESUME" }, panel);
+  const pendingResume = resumeSaved();
+  assert.equal((await resumeSaved()).busy, true);
+  await pendingResume;
+  assert.equal((await listener({type:"STEAM_STATUS"}, panel)).busy, false);
   assert.equal(state.workflowState.stats.checked, 57);
   assert.equal(state.workflowState.stats.queued, 142);
   throttle = false;
@@ -230,6 +240,21 @@ async function main() {
   await resumeSaved();
   assert.equal(starts.length, total, "a completed queue makes no further Steam requests");
   console.log("Saved queue resumed at 57/142, checked only 85, then sent zero requests on restart.");
+  state.posts[0].steamLinks = [STORE + "/app/" + APP_ID + "/"];
+  state.steamCheckHistory = {};
+  state.steamClaimHistory = {};
+  state.candidates = [];
+  owned = false;
+  timeoutClaim = true;
+  restart();
+  await resumeSaved();
+  assert.equal(state.workflowState.stats.lastError.message, "Timed out");
+  assert.equal(state.steamClaimHistory[APP_ID + ":" + PACKAGE_ID].at(-1).state, "pending");
+  const afterTimeout = claimCalls;
+  now += 600000;
+  restart();
+  await resumeSaved();
+  assert.equal(claimCalls, afterTimeout, "a timed-out claim must not be sent again");
 
   console.log("Steam history regression passed: automatic claim, ownership verification, cached details, and persistent check/claim history.");
 }

@@ -38,10 +38,10 @@ async function main() {
     runtime: { ...runtime, getManifest: () => JSON.parse(read("manifest.json")) },
     permissions: { request: async () => true },
     storage: { local: { get: async () => state, set: async values => Object.assign(state, values) } },
-    tabs: { query: async () => [{ id: 7, ...sender }], sendMessage: async (_, m) => { started = m.type === "X_START"; } },
+    tabs: { query: async () => [{ id: 8, url: "moz-extension://test/popup.html" }, { id: 7, ...sender }], sendMessage: async (id, m) => { started = id === 7 && m.type === "X_START"; } },
     scripting: { executeScript: async () => {} }
   };
-  const [report, runRows] = await vm.runInNewContext(popup + "\nstartXCollection().then(() => [linkedReport, runRows])", {
+  const [report, runRows] = await vm.runInNewContext(read("steam-core.js") + "\n" + popup + "\nstartXCollection().then(() => [linkedReport, runRows])", {
     browser, URL, document: { getElementById: () => ({}) }, fetch: async () => ({ json: async () => local })
   });
   assert(started);

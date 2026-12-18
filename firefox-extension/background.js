@@ -28,6 +28,9 @@ async function recoverPosts(ids) {
 
 // Keep one writer for candidate and claim history while the X tab continues scrolling.
 let tail = Promise.resolve();
+let batches = 0;
+let resuming = false;
+browser.action?.onClicked.addListener(() => browser.runtime.openOptionsPage());
 const scans = new Map();
 function stream(message, sender) {
   const key = `${sender.tab.id}/${message.scanId}`;
@@ -43,18 +46,25 @@ function stream(message, sender) {
   const ids = [...new Set(message.appIds)].filter(id => !scan.seen.has(id));
   if (!ids.length) return tail;
   for (const id of ids) scan.seen.add(id);
+  batches++;
   tail = tail.then(async () => {
     if (scan.failure) return scan.failure;
     const result = await SteamGamesSteam.runAutoWorkflow("", ids, scan);
     if (!result.ok) scan.failure = result;
     return result;
-  }).catch(error => (scan.failure = { ok: false, message: error.message }));
+  }).catch(error => (scan.failure = { ok: false, message: error.message }))
+    .finally(() => { batches--; });
   return tail;
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
-  if (message?.type === "STEAM_RESUME" && !sender.tab) {
-    return resumeSavedGames();
+  if (message?.type === "STEAM_RESUME" || message?.type === "STEAM_STATUS") {
+    if (sender.tab && sender.url !== browser.runtime.getURL("popup.html")) return undefined;
+    const busy = Boolean(batches || resuming || SteamGamesSteam.isRunning());
+    if (message.type === "STEAM_STATUS") return Promise.resolve({ busy });
+    if (busy) return Promise.resolve({ ok: false, busy, message: "Steam queue already active." });
+    resuming = true;
+    return resumeSavedGames().finally(() => { resuming = false; });
   }
   if (message?.type === "X_LINKS" || (message?.type === "X_COLLECTION_DONE" && message.scanId)) {
     if (!sender.tab || !/^https:\/\/x\.com\/SteamGamesPC\/?(?:[?#]|$)/i.test(sender.url) ||

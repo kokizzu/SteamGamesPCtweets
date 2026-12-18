@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="icon.svg">
     <title>SteamGamesPCtweets</title>
     <link rel="stylesheet" href="popup.css">
   </head>
@@ -17,7 +18,7 @@
     <section class="panel" aria-labelledby="x-heading">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">STEP 1</p>
+          <p class="eyebrow">AUTOMATIC QUEUE</p>
           <h2 id="x-heading">Collect and add @SteamGamesPC games</h2>
         </div>
         <span id="x-access" class="badge">X access off</span>
@@ -25,22 +26,37 @@
       <div class="button-row">
         <button id="open-x" class="secondary">Open profile</button>
         <button id="start-x" class="primary">Start scan and auto-add</button>
+        <button id="resume-steam" class="secondary" disabled>Resume saved Steam queue</button>
         <button id="stop-x" class="secondary" disabled>Pause</button>
       </div>
-      <button id="resume-steam" class="secondary">Resume saved Steam queue</button>
-      <p id="x-status" class="status" role="status" aria-live="polite">Scan from newest to oldest while Steam checks linked games.</p>
-      <p id="live-steam" class="status" role="status"></p>
-      <table class="totals">
-        <caption>Scan and saved Steam progress</caption>
-        <tbody id="run-stats"></tbody>
-      </table>
-      <table class="totals">
-        <caption>Saved posts and latest results across runs</caption>
-        <tbody id="totals"></tbody>
-      </table>
+      <p id="x-status" class="status" role="status"></p>
+      <div class="activity">
+        <strong id="live-steam" role="status"></strong>
+        <p id="request-state"></p>
+        <div class="progress-line"><span id="progress-label"></span><span id="last-check"></span></div>
+        <progress id="progress" value="0" max="1"></progress>
+        <div id="queue-next"></div>
+        <p id="last-error" hidden></p>
+      </div>
+      <div class="stats-grid">
+        <table class="totals">
+          <caption>Saved queue</caption>
+          <tbody id="totals"></tbody>
+        </table>
+        <table class="totals">
+          <caption>Run details</caption>
+          <tbody id="run-stats"></tbody>
+        </table>
+      </div>
       <details id="linked-details">
         <summary>View games, Steam links and source posts</summary>
-        <table><thead><tr><th>Steam game</th><th>Source</th><th>Latest result</th></tr></thead>
+        <div class="search-row">
+          <input type="search" id="game-filter" placeholder="Filter by title, app ID or result" aria-label="Filter saved games">
+          <button class="secondary" id="previous-games">Previous</button>
+          <button class="secondary" id="next-games">Next</button>
+        </div>
+        <p id="game-range" class="status"></p>
+        <table><thead><tr><th>Steam game</th><th>Source</th><th>Latest result</th><th>Last checked</th></tr></thead>
           <tbody id="linked-games"></tbody>
         </table>
       </details>
@@ -48,14 +64,16 @@
         <button id="export-posts" class="text-button">Export collected posts</button>
         <button id="clear-posts" class="text-button danger">Clear posts</button>
       </div>
+      <details><summary>Browse collected posts</summary>
       <div id="posts" class="post-list"></div>
       <button id="more-posts" class="secondary" hidden>Show more posts</button>
+      </details>
     </section>
 
     <section class="panel" aria-labelledby="steam-heading">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">STEP 2</p>
+          <p class="eyebrow">MANUAL TOOLS</p>
           <h2 id="steam-heading">Check your Steam library</h2>
         </div>
         <span id="steam-access" class="badge">Steam access off</span>
@@ -73,10 +91,11 @@
       </div>
       <p id="steam-status" class="status" role="status" aria-live="polite">No Steam data has been checked yet.</p>
       <div id="candidates" class="candidate-list"></div>
+      <button class="secondary" id="more-games" hidden>Show more games</button>
     </section>
 
     <footer>
-      <p>Page text and candidate IDs stay in Firefox storage. Steam requests go to Steam; X collection reads only the active X tab. “Play Game” is never clicked.</p>
+      <p>Page text and candidate IDs stay in Firefox storage. Steam requests go to Steam; X collection reads the @SteamGamesPC profile tab. “Play Game” is never clicked.</p>
       <button id="clear-all" class="text-button danger">Clear local data</button>
     </footer>
 

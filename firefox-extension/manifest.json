@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SteamGamesPCtweets library helper",
-  "version": "0.1.9",
+  "version": "0.2.0",
+  "options_ui": { "page": "popup.html", "open_in_tab": true },
   "icons": {
     "48": "icon.svg",
     "96": "icon.svg"
@@ -29,8 +30,7 @@
       "16": "icon.svg",
       "32": "icon.svg"
     },
-    "default_title": "SteamGamesPCtweets",
-    "default_popup": "popup.html"
+    "default_title": "Open SteamGamesPCtweets dashboard"
   },
   "browser_specific_settings": {
     "gecko": {

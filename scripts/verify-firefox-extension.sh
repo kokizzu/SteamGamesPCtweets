@@ -27,7 +27,8 @@ jq -e '
   and (.optional_host_permissions | index("https://store.steampowered.com/*") != null)
   and (.background.scripts | index("steam-core.js") != null)
   and (.background.scripts | index("background.js") != null)
-  and .action.default_popup == "popup.html"
+  and (.action.default_popup == null)
+  and .options_ui.page == "popup.html" and .options_ui.open_in_tab
 ' "$extension_dir/manifest.json" >/dev/null
 test -s "$extension_dir/icon.svg"
 grep -q 'src="icon.svg"' "$extension_dir/popup.html"

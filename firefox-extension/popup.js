@@ -172,9 +172,18 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
     for (const id of ids) if (!sources.has(id)) sources.set(id, post.url);
   }
   const byId = new Map(candidates.map(c => [String(c.appId), c]));
-  const accepted = new Set();
+  const accepted = new Set(), unresolved = new Set();
+  let lastCheck = 0, lastError = null, outdated = 0, skipped = 0, completed = 0;
+  const rememberError = (id, message, at) => {
+    if (message && (!lastError || at > lastError.at)) lastError = { appId: id, message, at };
+  };
   for (const [key, attempts] of Object.entries(steamClaimHistory)) {
-    if ([].concat(attempts).some(a => a?.accepted === true)) accepted.add(key.split(":")[0]);
+    const id = key.split(":")[0];
+    if (!sources.has(id)) continue;
+    const entries = [].concat(attempts);
+    if (entries.some(a => a?.accepted === true)) accepted.add(id);
+    if (entries.at(-1)?.state === "pending") unresolved.add(id);
+    for (const a of entries) if (a.state === "failed") rememberError(id, a.message, Number(a.at));
   }
   let checked = 0, added = 0, owned = 0, pending = 0, errors = 0;
   const games = [];
@@ -184,18 +193,30 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
     const attempted = Boolean(last || candidate?.libraryCheckedAt);
     const current = candidate?.libraryCheckedAt && (!last?.checkedAt || candidate.libraryCheckedAt >= last.checkedAt)
       ? candidate : last;
+    const at = Math.max(Date.parse(last?.checkedAt) || 0, Date.parse(candidate?.libraryCheckedAt) || 0);
+    lastCheck = Math.max(lastCheck, at);
+    for (const check of steamCheckHistory[id] || []) {
+      if (check.owned == null) rememberError(id, check.message, Date.parse(check.checkedAt) || 0);
+    }
     let result = "Unchecked";
     if (attempted) {
       checked++;
       if (current?.owned === true && accepted.has(id)) { added++; result = "Added"; }
       else if (current?.owned === true) { owned++; result = "Already owned"; }
-      else if (accepted.has(id)) { pending++; result = "Awaiting verification"; }
+      else if (accepted.has(id) || unresolved.has(id)) { pending++; result = "Awaiting verification"; }
       else if (last ? last.owned == null : current?.owned == null) { errors++; result = "Check failed"; }
+      else if (SteamGamesSteam.needsRecheck(last)) { outdated++; result = "Recheck queued"; }
+      else if (last && !last.claimable) { skipped++; result = "Ineligible"; }
       else result = "Not owned";
+      if (current?.owned || accepted.has(id) || unresolved.has(id) ||
+          (last?.owned === false && !last.claimable && !SteamGamesSteam.needsRecheck(last))) completed++;
     }
-    games.push({ id, source, title: candidate?.title || last?.title || `App ${id}`, result });
+    games.push({ id, source, at, title: candidate?.title || last?.title || `App ${id}`, result });
   }
-  return { games, rows: {
+  return { games, completed, lastCheck, lastError, rows: {
+    "Checks remaining": sources.size - completed,
+    "Prior skips awaiting recheck": outdated,
+    "Skipped as ineligible": skipped,
     "X post links": postsById.size,
     "Posts with Steam links": withSteam,
     "Steam game links across posts": links,
@@ -244,6 +265,59 @@ function runRows({ collectorState: x = {}, workflowState: steam = {} }) {
   };
 }
 
+function age(at) {
+  if (!at) return "Never";
+  const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000));
+  if (seconds < 60) return seconds + "s ago";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
+  if (seconds < 86400) return Math.floor(seconds / 3600) + "h ago";
+  return Math.floor(seconds / 86400) + "d ago";
+}
+
+let savedReport;
+let gameLimit = 36;
+let gamePage = 0;
+let requestingResume = false;
+let activityState = {};
+let workerBusy = false;
+let refreshId = 0;
+
+function renderActivity() {
+  const { workflowState: w = {}, steamActivity: a, steamRetryAt = 0, collectorState: x = {} } = activityState;
+  const s = w.stats || {};
+  const now = Date.now();
+  const cooldown = Math.max(0, Math.ceil((steamRetryAt - now) / 1000));
+  const scanning = x.phase === "running";
+  const busy = requestingResume || workerBusy;
+  const resume = $("resume-steam");
+  resume.disabled = busy || scanning || cooldown > 0;
+  resume.textContent = cooldown ? "Cooldown · " + cooldown + "s" : busy ? "Steam queue running" :
+    scanning ? "Scan in progress" : "Resume saved Steam queue";
+  $("start-x").disabled = busy || scanning;
+  $("stop-x").disabled = !busy && !scanning;
+  $("check-library").disabled = busy;
+  const stale = !busy && w.phase === "processing";
+  const seconds = Math.max(0, Math.ceil(((a?.until || 0) - now) / 1000));
+  setText($("live-steam"), stale ? "Queue interrupted · Resume to continue" :
+    w.phase === "paused" ? "Paused · Finishing any request already sent" :
+    busy && s.stage === "Check app" ? "Checking ownership and free licenses" :
+    busy && w.phase !== "processing" ? "Preparing Steam queue…" : w.message || "Ready to scan");
+  setText($("request-state"), cooldown ? "Steam throttled requests. Resume when the timer ends." :
+    busy && a ? a.operation + " · " + a.step + " · " + age(a.since) +
+      (a.until ? " · " + (a.step === "Waiting for Steam" ? "timeout in " : "sending in ") + seconds + "s" : "") :
+    busy ? "Last update " + age(w.updatedAt) : "");
+  const names = savedReport?.names;
+  const describe = id => names?.get(String(id)) || "App " + id;
+  setText($("queue-next"), busy && s.appId ? "Now · " + describe(s.appId) +
+    "  →  Next · " + (s.nextAppId ? describe(s.nextAppId) : "End of batch") : "");
+  const failure = [s.lastError, savedReport?.lastError].filter(Boolean).sort((a,b) => b.at - a.at)[0];
+  $("last-error").hidden = !failure;
+  if (failure) setText($("last-error"), "Last error · " + age(failure.at) +
+    (failure.appId ? " · App " + failure.appId : "") + " · " + failure.message);
+  setText($("last-check"), "Last check · " + age(savedReport?.lastCheck));
+  for (const cell of document.querySelectorAll("[data-checked]")) cell.textContent = age(Number(cell.dataset.checked));
+}
+
 function renderRows(id, rows) {
   $(id).replaceChildren(...Object.entries(rows).map(([label, count]) => {
     const row = makeNode("tr");
@@ -253,21 +327,54 @@ function renderRows(id, rows) {
 }
 
 async function renderRunStats() {
-  renderRows("run-stats", runRows(await readStore(["collectorState", "workflowState"])));
+  const rows = runRows(await readStore(["collectorState", "workflowState"]));
+  // Keep both legacy export sections, but display each outcome only once.
+  for (const key of ["Unique games seen while scrolling", "Checks completed / queued", "Checks remaining",
+    "Already owned", "Skipped as ineligible", "Awaiting library verification", "Added and verified",
+    "Current app ID", "Failure reason"]) delete rows[key];
+  rows["Check errors this run"] = rows["Check errors"];
+  delete rows["Check errors"];
+  renderRows("run-stats", rows);
 }
 
 async function renderLinkedReport() {
   const report = linkedReport(await readStore(["posts", "candidates", "steamCheckHistory", "steamClaimHistory"]));
-  renderRows("totals", report.rows);
+  savedReport = report;
+  report.names = new Map(report.games.map(g => [g.id, g.title === "App " + g.id ? g.title : g.title + " (" + g.id + ")"]));
+  const rows = { ...report.rows };
+  delete rows["Steam games checked"];
+  delete rows["Unique Steam games"];
+  rows["Unresolved check errors"] = rows["Checks failed"];
+  delete rows["Checks failed"];
+  renderRows("totals", rows);
+  $("progress").max = report.games.length || 1;
+  $("progress").value = report.completed;
+  setText($("progress-label"), report.completed + " / " + report.games.length + " games processed");
+  renderActivity();
   $("linked-details").hidden = !report.games.length;
-  if (!$("linked-details").open) return;
-  $("linked-games").replaceChildren(...report.games.map(game => {
+  renderGamePage();
+}
+
+function renderGamePage() {
+  if (!$("linked-details").open || !savedReport) return;
+  const query = $("game-filter").value.toLowerCase().trim();
+  const games = savedReport.games.filter(g => !query || (g.title + " " + g.id + " " + g.result).toLowerCase().includes(query));
+  const limit = 50;
+  gamePage = Math.max(0, Math.min(gamePage, Math.ceil(games.length / limit) - 1));
+  const start = gamePage * limit;
+  $("previous-games").disabled = start === 0;
+  $("next-games").disabled = start + limit >= games.length;
+  setText($("game-range"), games.length ? (start + 1) + "–" + Math.min(start + limit, games.length) + " of " + games.length : "No matching games");
+  $("linked-games").replaceChildren(...games.slice(start, start + limit).map(game => {
     const row = makeNode("tr");
     const title = makeNode("td");
     const source = makeNode("td");
     title.append(makeSafeLink(`${STORE}/app/${game.id}/`, game.title));
     source.append(makeSafeLink(game.source, "Post"));
-    row.append(title, source, makeNode("td", "", game.result));
+    const time = makeNode("td", "", age(game.at));
+    time.dataset.checked = String(game.at);
+    if (game.at) time.title = new Date(game.at).toLocaleString();
+    row.append(title, source, makeNode("td", "", game.result), time);
     return row;
   }));
 }
@@ -334,9 +441,11 @@ async function renderCandidates() {
     steamClaimHistory = {}
   } = await readStore(["candidates", "steamCheckHistory", "steamClaimHistory"]);
   const list = $("candidates");
+  const selectedIds = new Set([...list.querySelectorAll(".claim-checkbox:checked")].map(input => input.value));
   list.replaceChildren();
   let selectable = 0;
-  for (const candidate of candidates) {
+  $("more-games").hidden = candidates.length <= gameLimit;
+  for (const candidate of candidates.slice(0, gameLimit)) {
     const appId = String(candidate.appId);
     const checks = Array.isArray(steamCheckHistory[appId]) ? steamCheckHistory[appId] : [];
     const claims = Object.entries(steamClaimHistory)
@@ -362,6 +471,7 @@ async function renderCandidates() {
       checkbox.type = "checkbox";
       checkbox.className = "claim-checkbox";
       checkbox.value = String(candidate.appId);
+      checkbox.checked = selectedIds.has(checkbox.value);
       checkbox.addEventListener("change", updateClaimButton);
       row.append(checkbox, makeNode("span", "", "Select free claim"));
       actions.append(row);
@@ -411,19 +521,10 @@ function updateClaimButton() {
 async function renderCollectorState() {
   const { collectorState = {} } = await readStore("collectorState");
   if (!collectorState.phase) {
-    setText(xStatus, "Open the @SteamGamesPC profile in the active tab first.");
-    $("stop-x").disabled = true;
+    setText(xStatus, "Keep the @SteamGamesPC profile open in this window to scan.");
     return;
   }
-  const detail = collectorState.scrolls
-    ? ` · ${collectorState.visibleSteamLinks || 0} unique Steam game links · ${collectorState.bodiesRead || 0} post bodies read · ${collectorState.visibleAccountPosts || 0} X posts seen · ${collectorState.count || 0} saved · ${collectorState.scrolls} scrolls`
-    : "";
-  const scanDetails = Number.isFinite(collectorState.visibleCards)
-    ? ` · ${collectorState.visibleCards} visible cards · ${collectorState.matchingAuthors || 0} author matches`
-    : "";
-  setText(xStatus, `${collectorState.message || collectorState.phase}${detail}${scanDetails}`);
-  const state = await readStore("workflowState");
-  $("stop-x").disabled = collectorState.phase !== "running" && state.workflowState?.phase !== "processing";
+  setText(xStatus, collectorState.message || collectorState.phase);
   if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !(collectorState.visibleAccountPosts > 0)))) {
     const { workflowState = {} } = await readStore("workflowState");
     if (workflowState.phase === "collecting" && workflowState.scope === collectorState.scope) {
@@ -441,21 +542,25 @@ async function renderCollectorState() {
 }
 
 async function renderWorkflowState() {
-  const { workflowState = {}, collectorState = {} } = await readStore(["workflowState", "collectorState"]);
-  $("resume-steam").disabled = collectorState.phase === "running" && workflowState.phase === "processing";
-  $("stop-x").disabled = collectorState.phase !== "running" && workflowState.phase !== "processing";
-  setText($("live-steam"), workflowState.message ? `Steam · ${workflowState.message}` : "");
-  if (workflowState.message) setText(steamStatus, workflowState.message);
+  const serial = ++refreshId;
+  const [state, worker] = await Promise.all([
+    readStore(["collectorState", "workflowState", "steamRetryAt", "steamActivity"]),
+    browser.runtime.sendMessage({ type: "STEAM_STATUS" }).catch(() => null)
+  ]);
+  if (serial !== refreshId) return;
+  activityState = state;
+  workerBusy = worker?.busy ?? state.workflowState?.phase === "processing";
+  renderActivity();
 }
 
 async function render() {
+  await renderWorkflowState();
   await renderRunStats();
   await renderLinkedReport();
   await renderAccess();
   await renderPosts();
   await renderCandidates();
   await renderCollectorState();
-  await renderWorkflowState();
 }
 
 async function openXProfile() {
@@ -472,12 +577,10 @@ async function openXProfile() {
 async function startXCollection() {
   try {
     await requestWorkflowHosts();
-    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || !tab.url) throw new Error("Firefox could not identify the active tab.");
-    const url = new URL(tab.url);
-    if (url.hostname !== "x.com" || url.pathname.toLowerCase().replace(/\/+$/, "") !== "/steamgamespc") {
-      throw new Error("Switch the active tab to the @SteamGamesPC profile timeline, then start again.");
-    }
+    const tabs = await browser.tabs.query({ currentWindow: true, url: X_ORIGIN });
+    const tab = tabs.filter(t => /^https:\/\/x\.com\/SteamGamesPC\/?(?:[?#]|$)/i.test(t.url))
+      .sort((a, b) => b.lastAccessed - a.lastAccessed)[0];
+    if (!tab) throw new Error("Open the @SteamGamesPC profile in this window, then click Start.");
     const { posts = [] } = await readStore("posts");
     const local = await fetch(browser.runtime.getURL("recovered-posts.json"))
       .then(response => response.json()).catch(() => ({}));
@@ -719,16 +822,28 @@ function exportPostsHandler() {
 }
 
 $("open-x").addEventListener("click", () => void openXProfile());
-$("linked-details").addEventListener("toggle", () => void renderLinkedReport());
+$("linked-details").addEventListener("toggle", renderGamePage);
+$("game-filter").addEventListener("input", () => { gamePage = 0; renderGamePage(); });
+$("previous-games").addEventListener("click", () => { gamePage--; renderGamePage(); });
+$("next-games").addEventListener("click", () => { gamePage++; renderGamePage(); });
 $("start-x").addEventListener("click", () => void startXCollection());
 $("stop-x").addEventListener("click", () => void stopXCollection());
+$("more-games").addEventListener("click", () => { gameLimit += 36; void renderCandidates(); });
 $("resume-steam").addEventListener("click", async () => {
+  if (requestingResume || $("resume-steam").disabled) return;
+  requestingResume = true;
+  renderActivity();
+  let failure;
   try {
     await requestHost(STEAM_ORIGIN, "Steam Store");
     const result = await browser.runtime.sendMessage({ type: "STEAM_RESUME" });
-    if (!result?.ok) setText($("live-steam"), result?.message || "Could not resume Steam.");
+    if (!result?.ok) failure = result?.message || "Could not resume Steam.";
   } catch (error) {
-    setText($("live-steam"), error.message);
+    failure = error.message;
+  } finally {
+    requestingResume = false;
+    await renderWorkflowState();
+    if (failure) setText($("live-steam"), failure);
   }
 });
 $("export-posts").addEventListener("click", exportPostsHandler);
@@ -750,12 +865,14 @@ browser.storage.onChanged.addListener((changes, area) => {
   if (changes.collectorState || changes.workflowState) void renderRunStats();
   if (changes.posts || changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderLinkedReport();
   if (changes.posts) void renderPosts();
-  if (changes.candidates || changes.steamCheckHistory || changes.steamClaimHistory) void renderCandidates();
+  if (changes.candidates || changes.steamClaimHistory) void renderCandidates();
   if (changes.collectorState) void renderCollectorState();
-  if (changes.workflowState) void renderWorkflowState();
+  if (changes.workflowState || changes.collectorState || changes.steamActivity || changes.steamRetryAt) void renderWorkflowState();
 });
 
 void (async () => {
   await ensureSeeds();
   await render();
+  setInterval(renderActivity, 1000);
+  setInterval(() => { if (workerBusy) void renderWorkflowState(); }, 3000);
 })();
