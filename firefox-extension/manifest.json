@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SteamGamesPCtweets library helper",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "options_ui": { "page": "popup.html", "open_in_tab": true },
   "icons": {
     "48": "icon.svg",

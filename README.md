@@ -31,6 +31,8 @@ The supplied Dec 11 status is preloaded with Bomb And Conquer (3026390), Pushlin
 
 ## Check and add Steam games
 
+When Steam explicitly returns no app details and the signed-in game page redirects to the Store homepage, the dashboard counts the listing as unavailable. Resume skips it on future runs. A manual ownership check can refresh it. Other redirects and network failures remain retryable.
+
 The dashboard shows one progress bar for saved games. Failed checks and old skips waiting for a recheck remain in the queue. Run details count requests and errors for this run. The JSON export retains separate historical and current-run fields for compatibility.
 
 The activity panel shows the current request, pacing or timeout countdown, the next game in this batch, last check age and latest error. Steam requests time out after 30 seconds. A timed-out claim waits for library verification. Resume is disabled while a worker is running, even after scrolling finishes. If Firefox unloads the worker, Resume becomes available again.

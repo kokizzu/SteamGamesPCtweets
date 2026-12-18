@@ -185,6 +185,16 @@
     if (!response.ok) throw new Error(`Steam Store details failed for ${appId} (${response.status}).`);
     const payload = await response.json();
     const result = payload?.[String(appId)];
+    if (result?.success === false && !result.data) {
+      // A missing API entry alone can be temporary. Confirm using the signed-in Store.
+      const page = await steamFetch(STORE + "/app/" + appId + "/?l=english", {
+        credentials: "include", cache: "no-store"
+      });
+      if (page.ok && page.redirected && page.url === STORE + "/") {
+        return compactMetadata({ type: "unavailable" });
+      }
+      throw new Error("Steam returned no details and could not confirm listing availability. Retry on Resume.");
+    }
     if (!result?.success || !result.data) throw new Error(`Steam Store has no public details for app ${appId}.`);
     return compactMetadata(result.data);
   }
@@ -200,7 +210,8 @@
     const state = await browser.storage.local.get(cacheKey);
     const cached = state[cacheKey];
     const cacheAge = Date.now() - Number(cached?.checkedAt || 0);
-    if (!forceRefresh && cached?.country === country && !cached.error?.includes("(429)") && cacheAge >= 0 &&
+    const legacyMissing = cached?.error === `Steam Store has no public details for app ${appId}.`;
+    if (!forceRefresh && !legacyMissing && cached?.country === country && !cached.error?.includes("(429)") && cacheAge >= 0 &&
         cacheAge < (cached.error ? METADATA_ERROR_TTL_MS : METADATA_TTL_MS)) {
       if (cached.error) throw new Error(`${cached.error} (cached; retry after the short cache expires).`);
       return { ...cached, cacheHit: true };
@@ -248,6 +259,7 @@
     const entries = Array.isArray(history[appId]) ? history[appId] : [];
     entries.push({
       eligibilityVersion: ELIGIBILITY_VERSION,
+      unavailable: result.type === "unavailable" && result.owned === false,
       storePageChecked: Boolean(result.storePageChecked),
       checkedAt: result.libraryCheckedAt || new Date().toISOString(),
       owned: typeof result.owned === "boolean" ? result.owned : null,
@@ -267,7 +279,8 @@
     let metadata;
     let storePageChecked = false;
     try {
-      metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh);
+      metadata = await getAppMetadata(candidate.appId, context.country, forceRefresh || candidate.type === "unavailable");
+      storePageChecked = metadata.type === "unavailable" && !metadata.cacheHit;
       if (metadata.type === "game" && metadata.isFree && !metadata.comingSoon &&
           !metadata.eligiblePackages.length && !appIsOwned(candidate.appId, metadata, context.library)) {
         const packages = await readStorePackages(candidate.appId, context.accountId);
@@ -293,6 +306,7 @@
     const singleFreePackage = metadata.eligiblePackages.length === 1;
     let message;
     if (owned) message = "Already in your Steam account.";
+    else if (metadata.type === "unavailable") message = "Unavailable in this Store. Steam redirected the listing to its homepage.";
     else if (metadata.comingSoon) message = "Not yet available on Steam.";
     else if (!isGame) message = `Store type is ${metadata.type}; only games are auto-claimed.`;
     else if (singleFreePackage) message = `Free license verified: ${metadata.eligiblePackages[0].label}.`;

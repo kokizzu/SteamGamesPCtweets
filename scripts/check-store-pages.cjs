@@ -13,6 +13,7 @@ const game = `<div class="game_area_purchase_game" aria-labelledby="game_area_pu
 const page = body => `<div id="game_area_purchase">${body}</div>`;
 const state = {};
 let listener, claims = 0, pages = 0, replay;
+let unavailableChecks = 0;
 const browser = {
   runtime: { onMessage: { addListener(fn) { listener = fn; } } },
   storage: { local: {
@@ -31,6 +32,16 @@ async function fetch(input, options) {
     replay.push(app);
     return { ok: true, json: async () => ({ [app]: { success: true, data: { type: "game", is_free: false } } }) };
   }
+  if (url.pathname === "/api/appdetails/") {
+    const app = url.searchParams.get("appids");
+    if (["4851270", "8003", "8004"].includes(app)) {
+      if (app === "4851270") unavailableChecks++;
+      return { ok: true, json: async () => ({ [app]: app === "8004" ?
+        { success: true, data: { type: "game", is_free: false } } : { success: false } }) };
+    }
+  }
+  if (url.pathname === "/app/4851270/") return { ok: true, redirected: true, url: STORE + "/" };
+  if (url.pathname === "/app/8003/") return { ok: true, redirected: true, url: STORE + "/agecheck/app/8003/" };
   if (url.pathname === "/api/appdetails/") return { ok: true, json: async () =>
     ({ [id]: { success: true, data: { type: "game", is_free: true, release_date: { coming_soon: false }, package_groups: [] } } }) };
   if (url.pathname === `/app/${id}/`) {
@@ -73,6 +84,18 @@ async function main() {
   assert.equal(state.steamCheckHistory["8001"].length, 1);
   assert.equal(state.steamCheckHistory["8002"].length, 1);
   console.log("Store controls and one-time skip migration passed.");
+  state.posts[0].steamLinks = ["4851270", "8003", "8004"].map(n => STORE + "/app/" + n + "/");
+  state.steamCheckHistory["4851270"] = [{ owned: null, message: "Steam Store has no public details for app 4851270." }];
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await resume();
+  assert.equal(state.steamCheckHistory["4851270"].at(-1).unavailable, true);
+  assert.equal(state.steamCheckHistory["8003"].at(-1).owned, null, "age redirect stays retryable");
+  assert.equal(state.steamCheckHistory["8004"].at(-1).owned, false, "queue continued");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await resume();
+  assert.equal(unavailableChecks, 1);
+  assert.equal(claims, 1, "no additional claims");
+  console.log("4851270 skipped once, ambiguous redirect retryable, next game checked.");
   if (process.env.EXPORT_FILE) {
     const snapshot = JSON.parse(fs.readFileSync(process.env.EXPORT_FILE, "utf8"));
     const saved = snapshot.candidates.filter(c => !c.claimHistory?.length && c.checkHistory?.length &&

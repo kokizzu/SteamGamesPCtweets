@@ -185,7 +185,7 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
     if (entries.at(-1)?.state === "pending") unresolved.add(id);
     for (const a of entries) if (a.state === "failed") rememberError(id, a.message, Number(a.at));
   }
-  let checked = 0, added = 0, owned = 0, pending = 0, errors = 0;
+  let checked = 0, added = 0, owned = 0, pending = 0, errors = 0, unavailable = 0;
   const games = [];
   for (const [id, source] of sources) {
     const candidate = byId.get(id);
@@ -195,9 +195,7 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
       ? candidate : last;
     const at = Math.max(Date.parse(last?.checkedAt) || 0, Date.parse(candidate?.libraryCheckedAt) || 0);
     lastCheck = Math.max(lastCheck, at);
-    for (const check of steamCheckHistory[id] || []) {
-      if (check.owned == null) rememberError(id, check.message, Date.parse(check.checkedAt) || 0);
-    }
+    if (last && last.owned == null) rememberError(id, last.message, Date.parse(last.checkedAt) || 0);
     let result = "Unchecked";
     if (attempted) {
       checked++;
@@ -206,6 +204,7 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
       else if (accepted.has(id) || unresolved.has(id)) { pending++; result = "Awaiting verification"; }
       else if (last ? last.owned == null : current?.owned == null) { errors++; result = "Check failed"; }
       else if (SteamGamesSteam.needsRecheck(last)) { outdated++; result = "Recheck queued"; }
+      else if (last?.unavailable) { unavailable++; result = "Store unavailable"; }
       else if (last && !last.claimable) { skipped++; result = "Ineligible"; }
       else result = "Not owned";
       if (current?.owned || accepted.has(id) || unresolved.has(id) ||
@@ -217,6 +216,7 @@ function linkedReport({ posts = [], candidates = [], steamCheckHistory = {}, ste
     "Checks remaining": sources.size - completed,
     "Prior skips awaiting recheck": outdated,
     "Skipped as ineligible": skipped,
+    "Unavailable Store listings": unavailable,
     "X post links": postsById.size,
     "Posts with Steam links": withSteam,
     "Steam game links across posts": links,

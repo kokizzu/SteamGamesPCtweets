@@ -58,6 +58,13 @@ async function main() {
   assert.match(el("request-state").textContent, /Five-second spacing/);
   assert.match(el("last-check").textContent, /1m ago/);
   assert.match(el("last-error").textContent, /Store unavailable/);
+  const old = state.steamCheckHistory[ids[839]];
+  old[0].message = "Old listing error";
+  old.push({ owned: false, unavailable: true, eligibilityVersion: 2 });
+  await run("renderLinkedReport()");
+  assert.match(el("totals").textContent, /Unavailable Store listings1/);
+  assert.match(el("totals").textContent, /Unresolved check errors5/);
+  assert.doesNotMatch(el("last-error").textContent, /Old listing error/);
   el("linked-details").open = true;
   await run("renderLinkedReport()");
   assert.match(el("linked-games").textContent, /1m ago/);
