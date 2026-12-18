@@ -17,10 +17,15 @@
       node.getAttribute("data-testid") === "tweet";
   }
 
-  function isOwnTweetNode(node, article) {
+  function isOwnTweetNode(node, article, body = false) {
     for (let parent = node.parentElement; parent && parent !== article; parent = parent.parentElement) {
-      if (isCard(parent) || parent.getAttribute("data-testid") === "quoteTweet" ||
-          (parent.tagName === "DIV" && parent.getAttribute("role") === "link")) return false;
+      if (isCard(parent) || parent.getAttribute("data-testid") === "quoteTweet") return false;
+      if (parent.tagName === "DIV" && parent.getAttribute("role") === "link") {
+        // A clickable body can wrap the text. Quoted cards carry their own metadata.
+        if (!body || !parent.querySelector('[data-testid="tweetText"]') ||
+            parent.querySelector('[data-testid="User-Name"]') || parent.querySelector("time") ||
+            parent.querySelector('a[href*="/status/"]')) return false;
+      }
     }
     return true;
   }
@@ -71,23 +76,37 @@
     return ids.size === 1 ? [...ids][0] : "";
   }
 
-  function recordFromArticle(article, id) {
+  function readBody(article) {
+    for (const selector of ['[data-testid="tweetText"]', "[lang]", 'div[dir="auto"]']) {
+      const parts = [];
+      for (const node of article.querySelectorAll(selector)) {
+        if (!isOwnTweetNode(node, article, true) || node.closest('[data-testid="User-Name"]') ||
+            node.closest('[role="group"]') || node.querySelector("time") ||
+            node.querySelector('[data-testid="User-Name"]') || node.querySelector("article") ||
+            node.querySelector('[data-testid="quoteTweet"]') || node.querySelector('div[role="link"]')) continue;
+        const part = node.innerText?.trim() || node.textContent?.trim();
+        if (part && !parts.some(previous => previous.includes(part))) parts.push(part);
+      }
+      if (parts.length) return parts.join("\n");
+    }
+    return "";
+  }
 
-    const textNode = Array.from(article.querySelectorAll('[data-testid="tweetText"]'))
-      .find((node) => isOwnTweetNode(node, article)) ||
-      Array.from(article.querySelectorAll("[lang]")).find((node) => isOwnTweetNode(node, article));
-    const text = (textNode?.innerText || "").trim();
+  function recordFromArticle(article, id) {
+    const text = readBody(article);
     const urls = new Set();
     function collect(value) {
       const pattern = /(?:^|[\s(])(?:https?:\/\/)?(?:store\.steampowered\.com|steamcommunity\.com)\/(?:app|games)\/(\d+)(?=\/|[?#\s]|$)/gi;
-      for (const match of String(value || "").matchAll(pattern)) {
+      for (const match of String(value || "").replace(/[\u200b-\u200f\u2060\ufeff]/g, "").matchAll(pattern)) {
         urls.add(`https://store.steampowered.com/app/${match[1]}/`);
       }
     }
     collect(text);
-    for (const link of ownTweetLinks(article)) {
+    for (const link of article.querySelectorAll("a[href]")) {
+      if (!isOwnTweetNode(link, article, true)) continue;
       for (const attr of ["data-expanded-url", "title", "aria-label"]) collect(link.getAttribute(attr));
       collect(link.innerText);
+      collect(link.textContent);
       collect(link.href);
     }
     const time = ownTimeLink(article)?.querySelector("time") || Array.from(article.querySelectorAll("time"))
@@ -127,7 +146,15 @@
     if (!records.length) return;
     const { posts = [] } = await browser.storage.local.get("posts");
     const byId = new Map(posts.map((post) => [String(post.id), post]));
-    for (const record of records) byId.set(String(record.id), record);
+    for (const record of records) {
+      const old = byId.get(record.id);
+      if (old && !record.text && !record.steamLinks.length) continue;
+      if (old?.text && !record.text) record.text = old.text;
+      if (old?.text === record.text && old.steamLinks?.length && !record.steamLinks.length) {
+        record.steamLinks = old.steamLinks;
+      }
+      byId.set(record.id, record);
+    }
     const merged = [...byId.values()].sort((a, b) => compareIds(b.id, a.id));
     await browser.storage.local.set({ posts: merged });
   }
@@ -150,6 +177,8 @@
   }
 
   const seenIds = new Set();
+  const seenBodies = new Set();
+  const recovered = new Map();
   const seenSteamLinks = new Set();
 
   function notifyWorkflow(tabId) {
@@ -171,10 +200,22 @@
       if (!id) continue;
       matchingAuthors += 1;
       const record = recordFromArticle(article, id);
-      seenIds.add(record.id);
-      for (const link of record.steamLinks) seenSteamLinks.add(link);
       if (!oldestSeenId || compareIds(record.id, oldestSeenId) < 0) oldestSeenId = record.id;
       records.push(record);
+    }
+    const missing = records.filter(p => !seenIds.has(p.id) && !recovered.has(p.id) &&
+      !p.steamLinks.length && (!p.text || /t\.co\/|steam/i.test(p.text))).map(p => p.id);
+    while (missing.length && running) {
+      const ids = missing.splice(0, 30);
+      const result = await browser.runtime.sendMessage({ type: "X_RECOVER", ids });
+      if (Array.isArray(result)) for (const post of result) recovered.set(post.id, post);
+    }
+    for (const record of records) {
+      const saved = recovered.get(record.id);
+      if (saved && !record.steamLinks.length) Object.assign(record, saved);
+      seenIds.add(record.id);
+      if (record.text) seenBodies.add(record.id);
+      for (const link of record.steamLinks) seenSteamLinks.add(link);
     }
     await saveRecords(records);
     return {
@@ -198,6 +239,12 @@
     stoppedByUser = false;
     currentScrolls = 0;
     seenIds.clear();
+    seenBodies.clear();
+    recovered.clear();
+    const saved = await browser.storage.local.get("posts");
+    for (const post of saved.posts || []) {
+      if (post.fromEmbed) recovered.set(post.id, post);
+    }
     seenSteamLinks.clear();
     let oldestSeenId = "";
     let unchangedOldestPages = 0;
@@ -234,6 +281,7 @@
         scrolls: scrolls + 1,
         oldestSeenId,
         visibleCards: result.visibleCards,
+        bodiesRead: seenBodies.size,
         statusLinkCards: result.statusLinkCards,
         canonicalStatusLinks: result.canonicalStatusLinks,
         matchingAuthors: result.matchingAuthors,

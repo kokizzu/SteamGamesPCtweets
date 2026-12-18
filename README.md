@@ -11,6 +11,12 @@ A local Firefox extension for collecting original game posts from @SteamGamesPC,
 
 Firefox temporary add-ons are removed when Firefox closes, so load the manifest again after restarting Firefox.
 
+## Recover missing post bodies
+
+In v0.1.3, Start repairs matching empty records from a local cache before scanning. When the page omits content, Firefox requests the public post ID from X’s embed service at cdn.syndication.twimg.com without cookies. The extension checks the returned ID and author, skips reposts, and reads expanded URLs from the original post. The saved total counts distinct app IDs across all saved posts. The scrolling counter covers the current scan.
+
+To prepare that optional cache from an export, run `make recover-posts EXPORT_FILE=/absolute/path/to/export.json`. This only requests public X posts. The ignored file `firefox-extension/recovered-posts.json` stays on disk separately from Firefox storage. Reload the temporary extension and refresh the X tab after preparing it. Run `make verify-firefox-extension EXPORT_FILE=/absolute/path/to/export.json` to replay Start with that file in a simulation.
+
 ## Collect @SteamGamesPC posts
 
 Version 0.1.2 scans standard articles and role-based cards together. It reads visible Steam URLs even when the game name after the app ID is truncated. Conflicting author or timestamp links disqualify a card. After updating, reload the temporary extension and refresh the profile tab before starting.

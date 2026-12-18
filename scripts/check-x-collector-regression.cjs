@@ -150,6 +150,10 @@ async function main() {
   });
   newer.tagName = "DIV";
   newer.attrs.role = "article";
+  const body = newer.children.pop();
+  const wrapper = new MockElement("div", { attrs: { role: "link" } });
+  wrapper.append(body);
+  newer.append(wrapper);
   const quote = new MockElement("div", { attrs: { role: "link" } });
   quote.append(new MockElement("a", { href: "https://store.steampowered.com/app/9999999/" }));
   newer.append(quote);
@@ -170,7 +174,7 @@ async function main() {
     scrollingElement: scroller,
     documentElement: scroller
   };
-  const stored = {};
+  const stored = { posts: [{ id: "2131400000000000000", text: "", steamLinks: [] }] };
   const messages = [];
   let complete;
   const workflowDone = new Promise((resolve) => { complete = resolve; });
@@ -210,7 +214,10 @@ async function main() {
         scrollByCalls += 1;
         if (!page.children.length) return;
         scroller.scrollTop += y;
-        if (scrollByCalls === 1) page.append(older);
+        if (scrollByCalls === 1) {
+          page.append(older);
+          wrapper.children = [];
+        }
         else if (extraOlderPosts[scrollByCalls - 2]) page.append(extraOlderPosts[scrollByCalls - 2]);
       },
       scrollTo(_x, y) { scrollToTopCalls += 1; scroller.scrollTop = y; }
@@ -236,6 +243,7 @@ async function main() {
   const ids = Array.from(posts, (post) => String(post.id));
   assert(!ids.includes("2131284000000000000"), "a reference cannot override another author's timestamp");
   assert(ids.includes("2131400000000000000"), "role-based posts are scanned alongside ordinary articles");
+  assert.match(posts[0].text, /NEW FREE GAMES/, "recover an empty saved body and retain it after the card unloads");
   assert.deepEqual(ids, ["2131400000000000000", statusOnlyId, START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
   assert.deepEqual(Array.from(posts[0].steamLinks), screenshotAppIds.map((appId) => `https://store.steampowered.com/app/${appId}/`), "extract the four visible Dec 16 URLs without expanded attributes or quote links");
   assert.deepEqual(Array.from(posts[1].steamLinks), [`https://store.steampowered.com/app/${statusOnlyAppId}/`], "an exact account status link identifies a post even without X author or timestamp markup");

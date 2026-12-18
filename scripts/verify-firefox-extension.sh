@@ -30,6 +30,9 @@ node --check "$extension_dir/popup.js"
 node --check "$extension_dir/x-collector.js"
 node --check "$extension_dir/steam-core.js"
 node --check "$extension_dir/background.js"
+node --check "$extension_dir/recovery.js"
+node --check scripts/recover-posts.cjs
+node scripts/check-recovery.cjs
 bash -n scripts/verify-firefox-extension.sh
 node scripts/check-x-collector-regression.cjs
 node scripts/check-steam-history-regression.cjs

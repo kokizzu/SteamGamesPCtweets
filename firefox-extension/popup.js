@@ -113,7 +113,7 @@ async function requestHost(origin, description) {
 }
 
 async function requestWorkflowHosts() {
-  const request = browser.permissions.request({ origins: [X_ORIGIN, STEAM_ORIGIN] });
+  const request = browser.permissions.request({ origins: [X_ORIGIN, STEAM_ORIGIN, "https://cdn.syndication.twimg.com/*"] });
   if (!await request) throw new Error("Both X and Steam Store access are needed for the automatic workflow.");
 }
 
@@ -169,7 +169,8 @@ async function renderPosts() {
     return;
   }
   const likely = posts.filter((post) => /\b(game|games|free|steam|claim|giveaway|play)\b/i.test(post.text || "") || idsInPost(post).length > 0);
-  const summary = makeNode("p", "hint", `${posts.length} original @SteamGamesPC posts saved; ${likely.length} mention games, Steam, or free offers. Showing ${Math.min(likely.length, postsVisibleLimit)}.`);
+  const appCount = new Set(posts.flatMap(idsInPost)).size;
+  const summary = makeNode("p", "hint", `${appCount} unique Steam games across ${posts.length} saved posts. ${likely.length} posts match the game filter. Showing ${Math.min(likely.length, postsVisibleLimit)}.`);
   list.append(summary);
   for (const post of likely.slice(0, postsVisibleLimit)) {
     const card = makeNode("article", "post-card");
@@ -303,10 +304,10 @@ async function renderCollectorState() {
     return;
   }
   const detail = collectorState.scrolls
-    ? ` · ${collectorState.scrolls} scrolls · ${collectorState.visibleAccountPosts || 0} account posts seen · ${collectorState.visibleSteamLinks || 0} Steam links · ${collectorState.count || 0} saved`
+    ? ` · ${collectorState.visibleSteamLinks || 0} unique Steam game links · ${collectorState.bodiesRead || 0} post bodies read · ${collectorState.visibleAccountPosts || 0} X posts seen · ${collectorState.count || 0} saved · ${collectorState.scrolls} scrolls`
     : "";
   const scanDetails = Number.isFinite(collectorState.visibleCards)
-    ? ` · ${collectorState.visibleCards} visible cards · ${collectorState.canonicalStatusLinks || 0} direct @SteamGamesPC links · ${collectorState.matchingAuthors || 0} author matches`
+    ? ` · ${collectorState.visibleCards} visible cards · ${collectorState.matchingAuthors || 0} author matches`
     : "";
   setText(xStatus, `${collectorState.message || collectorState.phase}${detail}${scanDetails}`);
   $("stop-x").disabled = collectorState.phase !== "running";
@@ -363,6 +364,12 @@ async function startXCollection() {
       collectorState: { phase: "starting", message: "Starting the feed collector from newest posts…", scope: "all-history", tabId: tab.id, scrolls: 0, count: 0 },
       workflowState: { phase: "collecting", message: "Collecting original posts from newest to older; Steam check and safe claims run when the feed ends.", scope: "all-history", startedAt: Date.now() }
     });
+    const { posts = [] } = await readStore("posts");
+    const local = await fetch(browser.runtime.getURL("recovered-posts.json"))
+      .then(response => response.json()).catch(() => ({}));
+    const repaired = posts.map(post => !post.text && !post.steamLinks?.length && local[post.id]
+      ? { ...local[post.id], fromEmbed: true } : post);
+    if (repaired.some((post, i) => post !== posts[i])) await writeStore({ posts: repaired });
     await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["x-collector.js"] });
     await browser.tabs.sendMessage(tab.id, { type: "X_START", tabId: tab.id });
     await renderCollectorState();
@@ -409,6 +416,7 @@ async function exportPosts() {
     exportedAt: new Date().toISOString(),
     account: "@SteamGamesPC",
     scope: collectorState.scope || "all-history",
+    collectorState,
     posts,
     candidates: exportedCandidates
   };
