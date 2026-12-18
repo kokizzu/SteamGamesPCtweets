@@ -73,14 +73,14 @@ class MockElement {
   }
 }
 
-function makePost({ id, handle = "SteamGamesPC", apps = [], quotedApps = [], repost = false }) {
-  const article = new MockElement("article", { testId: "tweet" });
+function makePost({ id, handle = "SteamGamesPC", apps = [], quotedApps = [], repost = false, articleTestId = "tweet", postText = "" }) {
+  const article = new MockElement("article", { testId: articleTestId });
   const author = new MockElement("div", { testId: "User-Name", text: `Steam Games PC @${handle}` });
   author.append(new MockElement("a", { href: `https://x.com/${handle}`, text: `@${handle}` }));
   const time = new MockElement("time", { attrs: { datetime: "2026-12-11T12:00:00.000Z" } });
   const status = new MockElement("a", { href: `https://x.com/${handle}/status/${id}` });
   status.append(time);
-  const text = new MockElement("div", { testId: "tweetText", text: `Free Steam games ${id}` });
+  const text = new MockElement("div", { testId: "tweetText", text: postText || `Free Steam games ${id}` });
   const ownLinks = apps.map((appId) => new MockElement("a", {
     href: "https://t.co/steam-link",
     attrs: { "data-expanded-url": `https://store.steampowered.com/app/${appId}/sample-game/` },
@@ -115,7 +115,13 @@ async function main() {
   const older = makePost({ id: OLDER_ID, apps: ["4606530"] });
   const extraOlderIds = Array.from({ length: 185 }, (_, index) => String(BigInt(OLDER_ID) - BigInt(index + 1)));
   const extraOlderPosts = extraOlderIds.map((id) => makePost({ id }));
-  const newer = makePost({ id: "2131400000000000000", apps: ["7777777"] });
+  const screenshotAppIds = ["3411800", "4146300", "3344910", "5166830"];
+  const newer = makePost({
+    id: "2131400000000000000",
+    apps: screenshotAppIds,
+    articleTestId: "",
+    postText: "🎾 DEC 16 NEW FREE GAMES ON STEAM 🎾 GOC–GODS OF CRICKET · Biltur Simulator · Drainage · Deadstate Heroes"
+  });
   const wrongAccount = makePost({ id: "2131300000000000000", handle: "SteamGamesPC_support", apps: ["9999999"] });
   const repost = makePost({ id: "2131290000000000000", apps: ["6666666"], repost: true });
   const page = new MockElement("main");
@@ -132,6 +138,8 @@ async function main() {
   const messages = [];
   let complete;
   const workflowDone = new Promise((resolve) => { complete = resolve; });
+  let finishEmptyRun;
+  const emptyRunDone = new Promise((resolve) => { finishEmptyRun = resolve; });
   const listeners = [];
   const browser = {
     storage: {
@@ -141,7 +149,10 @@ async function main() {
           if (typeof keys === "string") return { [keys]: stored[keys] };
           return { ...stored };
         },
-        async set(values) { Object.assign(stored, values); }
+        async set(values) {
+          Object.assign(stored, values);
+          if (values.collectorState?.phase === "error") finishEmptyRun(values.collectorState);
+        }
       }
     },
     runtime: {
@@ -161,6 +172,7 @@ async function main() {
       innerHeight: 800,
       scrollBy(_x, y) {
         scrollByCalls += 1;
+        if (!page.children.length) return;
         scroller.scrollTop += y;
         if (scrollByCalls === 1) page.append(older);
         else if (extraOlderPosts[scrollByCalls - 2]) page.append(extraOlderPosts[scrollByCalls - 2]);
@@ -187,6 +199,7 @@ async function main() {
   const posts = stored.posts || [];
   const ids = Array.from(posts, (post) => String(post.id));
   assert.deepEqual(ids, ["2131400000000000000", START_ID, OLDER_ID, ...extraOlderIds], "all dynamically loaded original posts are saved in descending order without a scroll cutoff");
+  assert.deepEqual(Array.from(posts[0].steamLinks), screenshotAppIds.map((appId) => `https://store.steampowered.com/app/${appId}/`), "the Dec 16 screenshot's four Steam links are extracted from a top-level article without the tweet test ID");
   assert.deepEqual(Array.from(posts[1].steamLinks), ["https://store.steampowered.com/app/3026390/"], "the expanded Steam URL is extracted and nested quote links are ignored");
   assert.equal(stored.collectorState.phase, "done", "the collector reports a completed scan");
   assert.equal(stored.collectorState.scope, "all-history", "the collector scans without a user-supplied starting ID");
@@ -195,7 +208,14 @@ async function main() {
   assert.equal(stored.collectorState.count, 3 + extraOlderPosts.length, "the saved count includes all dynamically loaded original posts");
   assert(messages.some((message) => message.type === "X_COLLECTION_DONE" && message.targetId === ""), "completion starts the automatic Steam workflow without a cutoff");
 
-  console.log("X collector regression passed: no-ID scrolling beyond 180 loads, expanded Steam link, and exact-account filtering.");
+  page.children = [];
+  await listeners[0]({ type: "X_START", tabId: 7 });
+  const emptyState = await emptyRunDone;
+  assert.equal(emptyState.phase, "error", "an empty profile scan reports an actionable error");
+  assert.match(emptyState.message, /0 cards, 0 status-link cards, 0 matching original authors, 0 Steam links\); the page stopped moving/, "the empty-state error reports parser counts after scrolling stalls");
+  assert.equal(emptyState.scrolls, 9, "an empty feed is stopped by eight actual no-movement scans, not an arbitrary ten-scan cap");
+
+  console.log("X collector regression passed: screenshot link extraction, diagnostics, no-ID scrolling beyond 180 loads, and exact-account filtering.");
 }
 
 main().catch((error) => {

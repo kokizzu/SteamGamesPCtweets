@@ -79,8 +79,8 @@
     return "";
   }
 
-  function recordFromArticle(article) {
-    if (!authoredByAccount(article)) return null;
+  function recordFromArticle(article, authorVerified = false) {
+    if (!authorVerified && !authoredByAccount(article)) return null;
     const id = statusIdFromArticle(article);
     if (!id) return null;
 
@@ -145,10 +145,13 @@
   }
 
   function visibleArticles() {
-    const tweetArticles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
-    if (tweetArticles.length) {
-      return tweetArticles.filter((article) => !article.parentElement?.closest('article[data-testid="tweet"]'));
+    const articles = Array.from(document.querySelectorAll("article"));
+    if (articles.length) {
+      const topLevel = articles.filter((article) => !article.parentElement?.closest("article"));
+      if (topLevel.length) return topLevel;
     }
+    const timelineCells = Array.from(document.querySelectorAll('[data-testid="cellInnerDiv"]'));
+    if (timelineCells.length) return timelineCells;
     const cards = new Set();
     for (const node of document.querySelectorAll('[data-testid="tweet"]')) cards.add(node.closest("article") || node);
     return [...cards];
@@ -163,9 +166,15 @@
 
   async function scan() {
     const records = [];
+    const articles = visibleArticles();
+    let statusLinkCards = 0;
+    let matchingAuthors = 0;
     let oldestSeenId = "";
-    for (const article of visibleArticles()) {
-      const record = recordFromArticle(article);
+    for (const article of articles) {
+      if (ownTweetLinks(article).some((link) => String(link.href || "").includes("/status/"))) statusLinkCards += 1;
+      const authorVerified = authoredByAccount(article);
+      if (authorVerified) matchingAuthors += 1;
+      const record = authorVerified ? recordFromArticle(article, true) : null;
       if (!record) continue;
       seenIds.add(record.id);
       for (const link of record.steamLinks) seenSteamLinks.add(link);
@@ -175,6 +184,9 @@
     await saveRecords(records);
     return {
       oldestSeenId,
+      visibleCards: articles.length,
+      statusLinkCards,
+      matchingAuthors,
       visibleAccountPosts: seenIds.size,
       visibleSteamLinks: seenSteamLinks.size
     };
@@ -193,7 +205,7 @@
     seenSteamLinks.clear();
     let oldestSeenId = "";
     let unchangedOldestPages = 0;
-    let emptyScans = 0;
+    let unchangedScrollPages = 0;
     await writeState({
       phase: "running",
       message: "Reading original @SteamGamesPC posts from newest to older.",
@@ -215,9 +227,6 @@
         if (oldestSeenId === result.oldestSeenId) unchangedOldestPages += 1;
         else unchangedOldestPages = 0;
         oldestSeenId = result.oldestSeenId;
-        emptyScans = 0;
-      } else {
-        emptyScans += 1;
       }
       const { posts = [] } = await browser.storage.local.get("posts");
       const savedCount = posts.length;
@@ -228,6 +237,9 @@
         targetId: "",
         scrolls: scrolls + 1,
         oldestSeenId,
+        visibleCards: result.visibleCards,
+        statusLinkCards: result.statusLinkCards,
+        matchingAuthors: result.matchingAuthors,
         visibleAccountPosts: result.visibleAccountPosts,
         visibleSteamLinks: result.visibleSteamLinks,
         count: savedCount,
@@ -240,18 +252,19 @@
         notifyWorkflow(tabId);
         return;
       }
-      if (emptyScans >= 10 && seenIds.size === 0) {
-        running = false;
-        await writeState({ phase: "error", message: `No original account posts were recognized after ${scrolls + 1} scrolls (${result.visibleAccountPosts} posts, ${result.visibleSteamLinks} Steam links). Check the active profile and retry.`, scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
-        return;
-      }
-
       const oldTop = scroller.scrollTop;
       window.scrollBy(0, Math.max(500, Math.floor(window.innerHeight * 0.82)));
       await sleep(1500);
       if (scroller.scrollTop === oldTop) {
         scroller.scrollTop = scroller.scrollHeight;
         await sleep(700);
+      }
+      if (seenIds.size === 0 && scroller.scrollTop === oldTop) unchangedScrollPages += 1;
+      else unchangedScrollPages = 0;
+      if (seenIds.size === 0 && unchangedScrollPages >= 8) {
+        running = false;
+        await writeState({ phase: "error", message: `No original account posts were recognized after ${scrolls + 1} scrolls (${result.visibleCards} cards, ${result.statusLinkCards} status-link cards, ${result.matchingAuthors} matching original authors, ${result.visibleSteamLinks} Steam links); the page stopped moving. Check the active profile and retry.`, scope: "all-history", targetId: "", scrolls: scrolls + 1, oldestSeenId, visibleCards: result.visibleCards, statusLinkCards: result.statusLinkCards, matchingAuthors: result.matchingAuthors, visibleAccountPosts: result.visibleAccountPosts, visibleSteamLinks: result.visibleSteamLinks, count: savedCount, tabId });
+        return;
       }
     }
 
