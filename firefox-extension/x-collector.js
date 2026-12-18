@@ -251,7 +251,7 @@
     };
   }
 
-  async function run(tabId) {
+  async function run(tabId, resume) {
     if (location.hostname !== "x.com" || !accountPath(location.pathname)) {
       await writeState({ phase: "error", message: "Open the @SteamGamesPC profile timeline before starting." });
       return;
@@ -259,39 +259,47 @@
 
     running = true;
     stoppedByUser = false;
-    currentScrolls = 0;
-    seenIds.clear();
-    seenBodies.clear();
+    if (!resume) {
+      currentScrolls = 0;
+      seenIds.clear();
+      seenBodies.clear();
+      seenSteamLinks.clear();
+    }
     recovered.clear();
     queued.clear();
     scanId = String(Date.now());
+    const generation = scanId;
+    await browser.storage.local.set({ steamPaused: false, steamRunId: scanId });
     const saved = await browser.storage.local.get("posts");
     queueSteam(saved.posts || []);
     for (const post of saved.posts || []) {
       if (post.fromEmbed) recovered.set(post.id, post);
     }
-    seenSteamLinks.clear();
     let oldestSeenId = "";
     let unchangedOldestPages = 0;
     let unchangedScrollPages = 0;
     await writeState({
       phase: "running",
-      message: "Reading original @SteamGamesPC posts from newest to older.",
+      message: resume ? "Resuming at the current timeline position." : "Reading original @SteamGamesPC posts from newest to older.",
       scope: "all-history",
       targetId: "",
-      scrolls: 0,
+      scrolls: currentScrolls,
       queuedGames: queued.size,
       tabId,
       startedAt: new Date().toISOString()
     });
     const scroller = document.scrollingElement || document.documentElement;
-    if (scroller) scroller.scrollTop = 0;
-    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+    if (!resume) {
+      if (scroller) scroller.scrollTop = 0;
+      if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+    }
     await sleep(500);
 
-    for (let scrolls = 0; running; scrolls += 1) {
+    for (let scrolls = currentScrolls; running && generation === scanId; scrolls += 1) {
       currentScrolls = scrolls + 1;
       const result = await scan();
+      if (generation !== scanId) return;
+      if (!running) break;
       if (result.oldestSeenId) {
         if (oldestSeenId === result.oldestSeenId) unchangedOldestPages += 1;
         else unchangedOldestPages = 0;
@@ -327,6 +335,8 @@
       const oldTop = scroller.scrollTop;
       window.scrollBy(0, Math.max(500, Math.floor(window.innerHeight * 0.82)));
       await sleep(1500);
+      if (generation !== scanId) return;
+      if (!running) break;
       if (scroller.scrollTop === oldTop) {
         scroller.scrollTop = scroller.scrollHeight;
         await sleep(700);
@@ -340,6 +350,7 @@
       }
     }
 
+    if (generation !== scanId) return;
     running = false;
     const { posts = [] } = await browser.storage.local.get("posts");
     const savedCount = posts.length;
@@ -366,13 +377,14 @@
   browser.runtime.onMessage.addListener((message) => {
     if (message?.type === "X_START") {
       if (running) return Promise.resolve({ ok: false, message: "Collection is already running." });
-      void run(Number(message.tabId || 0)).catch(error => {
+      void run(Number(message.tabId || 0), stoppedByUser).catch(error => {
         running = false;
         return writeState({ phase: "error", message: `Scan failed: ${error.message}` });
       });
       return Promise.resolve({ ok: true });
     }
     if (message?.type === "X_STOP") {
+      if (!running) return Promise.resolve({ ok: true });
       stoppedByUser = true;
       running = false;
       void writeState({ phase: "stopped", message: "Scrolling stopped. Collected posts are saved locally." });

@@ -37,7 +37,7 @@ function stream(message, sender) {
   }
   let scan = scans.get(sender.tab.id);
   if (scan?.key !== key) {
-    scan = { key, seen: new Set(), library: null };
+    scan = { key, runId: message.scanId, seen: new Set(), library: null };
     scans.set(sender.tab.id, scan);
   }
   const ids = [...new Set(message.appIds)].filter(id => !scan.seen.has(id));
@@ -53,6 +53,9 @@ function stream(message, sender) {
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type === "STEAM_RESUME" && !sender.tab) {
+    return resumeSavedGames();
+  }
   if (message?.type === "X_LINKS" || (message?.type === "X_COLLECTION_DONE" && message.scanId)) {
     if (!sender.tab || !/^https:\/\/x\.com\/SteamGamesPC\/?(?:[?#]|$)/i.test(sender.url) ||
         (message.type === "X_LINKS" && (!Array.isArray(message.appIds) ||
@@ -72,3 +75,22 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
   return globalThis.SteamGamesSteam.runAutoWorkflow(targetId, appIds);
 });
+
+async function resumeSavedGames() {
+  const { posts = [], steamRetryAt = 0 } = await browser.storage.local.get(["posts", "steamRetryAt"]);
+  if (steamRetryAt > Date.now()) {
+    return { ok: false, message: `Steam cooldown until ${new Date(steamRetryAt).toLocaleString()}.` };
+  }
+  const ids = new Set();
+  for (const post of posts) {
+    if (post.handle !== "@SteamGamesPC" || post.url !== `https://x.com/SteamGamesPC/status/${post.id}`) continue;
+    for (const link of post.steamLinks || []) {
+      const id = link.match(/^https:\/\/store\.steampowered\.com\/app\/(\d{4,12})(?:\/|$)/)?.[1];
+      if (id) ids.add(id);
+    }
+  }
+  if (!ids.size) return { ok: false, message: "No saved Steam links. Start a scan first." };
+  const scanId = String(Date.now());
+  await browser.storage.local.set({ steamRunId: scanId, steamPaused: false });
+  return stream({ type: "X_LINKS", scanId, appIds: [...ids] }, { tab: { id: -1 } });
+}

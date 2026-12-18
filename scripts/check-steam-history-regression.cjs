@@ -26,6 +26,7 @@ async function main() {
   let appDetailsCalls = 0;
   let claimCalls = 0;
   let libraryCalls = 0;
+  let throttle = false;
   let countryMarkup = '<div data-config="{&quot;COUNTRY&quot;:&quot;ID&quot;}"></div>';
   const detailsRequests = [];
   const starts = [];
@@ -71,9 +72,10 @@ async function main() {
       return response({ json: { rgOwnedApps: owned ? [APP_ID] : [], rgOwnedPackages: [] } });
     }
     if (url.startsWith(`${STORE}/api/appdetails/`)) {
+      if (throttle) return { status: 429, ok: false, headers: { get: () => "120" } };
       detailsRequests.push({ country: new URL(url).searchParams.get("cc"), credentials: init.credentials });
-      if (url.includes("5001")) return response({ json: {
-        5001: { success: true, data: { name: "Paid", type: "game", packages: [], package_groups: [] } }
+      if (/500[12]|appids=8\d{3}/.test(url)) return response({ json: {
+        [new URL(url).searchParams.get("appids")]: { success: true, data: { name: "Paid", type: "game", packages: [], package_groups: [] } }
       } });
       appDetailsCalls += 1;
       return response({ json: {
@@ -154,7 +156,7 @@ async function main() {
   assert.equal(claimHistory[0].accepted, true, "claim history records Steam's acceptance");
   assert.equal(state.candidates[0].owned, true, "the saved candidate shows verified ownership");
   countryMarkup = "";
-  const missing = await listener({ ...live, scanId: "missing-country" }, sender);
+  const missing = await context.SteamGamesSteam.runAutoWorkflow("", [APP_ID]);
   assert.equal(missing.checked, 1, "missing country must not block ownership checks");
   assert.equal(missing.owned, 1);
   assert.equal(state.workflowState.stats.region, "Store default");
@@ -164,7 +166,7 @@ async function main() {
   countryMarkup = 'var g_strCountryCode = "US";';
   assert.equal((await context.SteamGamesSteam.readSteamSession()).country, "US");
   countryMarkup = "signed-out";
-  const failed = await listener({ ...live, scanId: "signed-out" }, sender);
+  const failed = await context.SteamGamesSteam.runAutoWorkflow("", [APP_ID]);
   assert.equal(failed.ok, false);
   assert.equal(state.workflowState.stats.stage, "Steam sign-in");
   assert.equal(state.workflowState.stats.checked, 0);
@@ -177,6 +179,57 @@ async function main() {
   await context.SteamGamesSteam.readOwnedLibrary();
   assert.equal(starts.at(-1) - starts.at(-2), 5000, "failed requests count toward the delay");
   console.log("Steam pacing passed for", starts.length, "requests with a simulated clock.");
+  now += 48 * 3600000;
+  state.posts[0].steamLinks.push(`${STORE}/app/5002/`);
+  const resume = { ...live, appIds: [APP_ID, "5001", "5002"], scanId: "restart" };
+  throttle = true;
+  await listener(resume, sender);
+  assert.equal(state.workflowState.phase, "cooldown");
+  assert.equal(state.workflowState.stats.checked, 2);
+  assert.equal(state.workflowState.stats.queued, 3);
+  assert.equal(state.steamCheckHistory["5002"], undefined);
+  const before = starts.length;
+  const restart = () => {
+    vm.runInContext(fs.readFileSync(corePath, "utf8"), context);
+    vm.runInContext(`(() => { ${fs.readFileSync(path.join(projectRoot, "firefox-extension", "background.js"), "utf8")} })()`, context);
+  };
+  restart();
+  await listener(resume, sender);
+  assert.equal(starts.length, before, "restarting cannot bypass cooldown");
+  now += 121000;
+  throttle = false;
+  state.steamPaused = true;
+  restart();
+  await listener(resume, sender);
+  assert.equal(starts.length, before, "paused queue does not send requests");
+  state.steamPaused = false;
+  restart();
+  await listener(resume, sender);
+  assert.equal(state.workflowState.stats.checked, 3);
+  assert.equal(state.steamCheckHistory["5001"].length, 2, "completed app not checked after 48 hours");
+  assert.equal(state.steamCheckHistory["5002"].length, 1);
+  assert.equal(claimCalls, 1);
+  const savedIds = Array.from({ length: 142 }, (_, index) => String(8000 + index));
+  state.posts[0].steamLinks = savedIds.map(id => `${STORE}/app/${id}/`);
+  for (const id of savedIds.slice(0, 57)) state.steamCheckHistory[id] = [{ owned: false, claimable: false }];
+  const startDetails = detailsRequests.length;
+  restart();
+  throttle = true;
+  const resumeSaved = () => listener({ type: "STEAM_RESUME" }, {});
+  await resumeSaved();
+  assert.equal(state.workflowState.stats.checked, 57);
+  assert.equal(state.workflowState.stats.queued, 142);
+  throttle = false;
+  now += 121000;
+  restart();
+  assert.equal((await resumeSaved()).checked, 85);
+  assert.equal(detailsRequests.length - startDetails, 85);
+  assert.equal(state.workflowState.stats.checked, 142);
+  const total = starts.length;
+  restart();
+  await resumeSaved();
+  assert.equal(starts.length, total, "a completed queue makes no further Steam requests");
+  console.log("Saved queue resumed at 57/142, checked only 85, then sent zero requests on restart.");
 
   console.log("Steam history regression passed: automatic claim, ownership verification, cached details, and persistent check/claim history.");
 }

@@ -219,7 +219,7 @@ function runRows({ collectorState: x = {}, workflowState: steam = {} }) {
     "Scrolls": x.scrolls || 0,
     "Post bodies read / posts seen": `${x.bodiesRead || 0} / ${x.visibleAccountPosts || 0}`,
     "Unique games seen while scrolling": x.visibleSteamLinks || 0,
-    "Steam stage": steam.phase === "error" ? `Failed · ${stage}` : stage,
+    "Steam stage": steam.phase === "error" ? `Failed · ${stage}` : steam.phase === "paused" ? "Paused" : stage,
     ...(steam.phase === "error" ? { "Failure reason": steam.message } : {}),
     "Steam sign-in": s.stage === "Steam sign-in" ? status(s.stage) : s.region ? "Signed in" : "Waiting",
     "Store region": s.region || "—",
@@ -419,7 +419,8 @@ async function renderCollectorState() {
     ? ` · ${collectorState.visibleCards} visible cards · ${collectorState.matchingAuthors || 0} author matches`
     : "";
   setText(xStatus, `${collectorState.message || collectorState.phase}${detail}${scanDetails}`);
-  $("stop-x").disabled = collectorState.phase !== "running";
+  const state = await readStore("workflowState");
+  $("stop-x").disabled = collectorState.phase !== "running" && state.workflowState?.phase !== "processing";
   if ((collectorState.phase === "error" || (collectorState.phase === "stopped" && !(collectorState.visibleAccountPosts > 0)))) {
     const { workflowState = {} } = await readStore("workflowState");
     if (workflowState.phase === "collecting" && workflowState.scope === collectorState.scope) {
@@ -437,7 +438,9 @@ async function renderCollectorState() {
 }
 
 async function renderWorkflowState() {
-  const { workflowState = {} } = await readStore("workflowState");
+  const { workflowState = {}, collectorState = {} } = await readStore(["workflowState", "collectorState"]);
+  $("resume-steam").disabled = collectorState.phase === "running" && workflowState.phase === "processing";
+  $("stop-x").disabled = collectorState.phase !== "running" && workflowState.phase !== "processing";
   setText($("live-steam"), workflowState.message ? `Steam · ${workflowState.message}` : "");
   if (workflowState.message) setText(steamStatus, workflowState.message);
 }
@@ -472,10 +475,6 @@ async function startXCollection() {
     if (url.hostname !== "x.com" || url.pathname.toLowerCase().replace(/\/+$/, "") !== "/steamgamespc") {
       throw new Error("Switch the active tab to the @SteamGamesPC profile timeline, then start again.");
     }
-    await writeStore({
-      collectorState: { phase: "starting", message: "Starting the feed collector from newest posts…", scope: "all-history", tabId: tab.id, scrolls: 0, count: 0 },
-      workflowState: { phase: "collecting", message: "Waiting for linked games. Checks run during scrolling.", scope: "all-history", startedAt: Date.now() }
-    });
     const { posts = [] } = await readStore("posts");
     const local = await fetch(browser.runtime.getURL("recovered-posts.json"))
       .then(response => response.json()).catch(() => ({}));
@@ -483,7 +482,8 @@ async function startXCollection() {
       ? { ...local[post.id], fromEmbed: true } : post);
     if (repaired.some((post, i) => post !== posts[i])) await writeStore({ posts: repaired });
     await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["x-collector.js"] });
-    await browser.tabs.sendMessage(tab.id, { type: "X_START", tabId: tab.id });
+    const result = await browser.tabs.sendMessage(tab.id, { type: "X_START", tabId: tab.id });
+    if (result?.ok === false) throw new Error(result.message);
     await renderCollectorState();
   } catch (error) {
     setText(xStatus, error.message);
@@ -491,8 +491,11 @@ async function startXCollection() {
 }
 
 async function stopXCollection() {
-  const { collectorState = {} } = await readStore("collectorState");
-  if (!collectorState.tabId) return;
+  const { collectorState = {}, workflowState = {} } = await readStore(["collectorState", "workflowState"]);
+  await writeStore({ steamPaused: true, workflowState: {
+    ...workflowState, phase: "paused", message: "Paused. Any request already sent will finish. Resume when ready."
+  } });
+  if (!collectorState.tabId || collectorState.phase !== "running") return;
   try {
     await browser.tabs.sendMessage(collectorState.tabId, { type: "X_STOP" });
     setText(xStatus, "Stopping the feed collector…");
@@ -716,6 +719,15 @@ $("open-x").addEventListener("click", () => void openXProfile());
 $("linked-details").addEventListener("toggle", () => void renderLinkedReport());
 $("start-x").addEventListener("click", () => void startXCollection());
 $("stop-x").addEventListener("click", () => void stopXCollection());
+$("resume-steam").addEventListener("click", async () => {
+  try {
+    await requestHost(STEAM_ORIGIN, "Steam Store");
+    const result = await browser.runtime.sendMessage({ type: "STEAM_RESUME" });
+    if (!result?.ok) setText($("live-steam"), result?.message || "Could not resume Steam.");
+  } catch (error) {
+    setText($("live-steam"), error.message);
+  }
+});
 $("export-posts").addEventListener("click", exportPostsHandler);
 $("clear-posts").addEventListener("click", () => void clearPosts());
 $("more-posts").addEventListener("click", () => {
